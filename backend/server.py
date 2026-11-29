@@ -477,6 +477,42 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 app.add_middleware(RateLimitMiddleware)
 
 
+# The standard protective headers, on every answer this server gives.
+#
+# None of these closes a known hole: the API is HTTPS-only and answers in
+# JSON. They are what a browser is told so that it never has to guess — and a
+# browser left to guess is where this class of problem comes from.
+#
+#   Strict-Transport-Security  once seen, this host is only ever asked for
+#                              over HTTPS, even if a link says http://
+#   X-Content-Type-Options     a file is what we said it is; an uploaded
+#                              document is never sniffed into a script
+#   X-Frame-Options            no page can put an answer of ours in a frame
+#   Referrer-Policy            an address here can carry an id or a token,
+#                              and is not passed on to wherever a link leads
+#
+# setdefault, not assignment: a route that has a reason to say otherwise
+# keeps its own word.
+SECURITY_HEADERS = {
+    "Strict-Transport-Security": "max-age=31536000",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):  # type: ignore[override]
+        response = await call_next(request)
+        for name, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        return response
+
+
+# Added after the rate limiter, so it wraps it: a 429 carries them too.
+app.add_middleware(SecurityHeadersMiddleware)
+
+
 # -----------------------------------------------------------------------------
 # Unhandled errors: grouped, counted, and kept where something can look
 # -----------------------------------------------------------------------------

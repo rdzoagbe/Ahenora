@@ -1,0 +1,64 @@
+"""Every answer the server gives carries the standard protective headers.
+
+Checked on 2026-11-29 against the live server: none of them was being sent.
+Nothing was known to be exploitable; this is the browser being told rather
+than left to guess.
+"""
+import asyncio
+import inspect
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
+
+try:
+    import server
+    from starlette.responses import JSONResponse, Response
+    HAVE_DEPS = True
+except Exception:  # pragma: no cover - the CI job installs these
+    HAVE_DEPS = False
+
+
+def _through(response):
+    """One response, passed through the middleware exactly as a request would."""
+    mw = server.SecurityHeadersMiddleware(app=None)
+
+    async def call_next(_request):
+        return response
+
+    return asyncio.run(mw.dispatch(None, call_next))
+
+
+@unittest.skipUnless(HAVE_DEPS, "backend dependencies not installed")
+class EveryAnswerCarriesThem(unittest.TestCase):
+    def test_an_ordinary_answer(self):
+        out = _through(JSONResponse({"ok": True}))
+        self.assertEqual(out.headers["x-content-type-options"], "nosniff")
+        self.assertEqual(out.headers["x-frame-options"], "DENY")
+        self.assertEqual(out.headers["referrer-policy"], "no-referrer")
+        self.assertIn("max-age=", out.headers["strict-transport-security"])
+
+    def test_https_is_remembered_for_a_year(self):
+        out = _through(JSONResponse({}))
+        seconds = int(out.headers["strict-transport-security"].split("max-age=")[1].split(";")[0])
+        self.assertGreaterEqual(seconds, 31536000)
+
+    def test_a_refusal_carries_them_too(self):
+        out = _through(JSONResponse({"detail": "no"}, status_code=403))
+        self.assertEqual(out.headers["x-content-type-options"], "nosniff")
+
+    def test_a_route_that_set_its_own_keeps_it(self):
+        own = Response("x", headers={"Referrer-Policy": "same-origin"})
+        self.assertEqual(_through(own).headers["referrer-policy"], "same-origin")
+
+    def test_it_wraps_the_rate_limiter(self):
+        # Starlette runs the middleware added LAST first, so being added
+        # after the limiter is what puts the headers on a 429 as well.
+        src = inspect.getsource(server)
+        self.assertLess(src.index("app.add_middleware(RateLimitMiddleware)"),
+                        src.index("app.add_middleware(SecurityHeadersMiddleware)"))
+
+
+if __name__ == "__main__":
+    unittest.main()
