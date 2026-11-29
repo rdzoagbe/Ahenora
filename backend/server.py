@@ -617,9 +617,12 @@ async def unhandled_error(request: Request, exc: Exception):
                   fingerprint, request.method, route_template(request))
     # The fingerprint goes to the caller so a bug report can name it without
     # anybody pasting a stack trace containing their own household's data.
+    # The headers by hand: an exception skips the middleware that adds them,
+    # because this answer is made outside it, by Starlette's error layer.
     return JSONResponse(
         status_code=500,
         content={"detail": "Something went wrong on our side.", "ref": fingerprint},
+        headers=SECURITY_HEADERS,
     )
 
 

@@ -60,5 +60,40 @@ class EveryAnswerCarriesThem(unittest.TestCase):
                         src.index("app.add_middleware(SecurityHeadersMiddleware)"))
 
 
+@unittest.skipUnless(HAVE_DEPS, "backend dependencies not installed")
+class ThroughTheRealApp(unittest.TestCase):
+    """Through the whole middleware stack, not one layer handed a response.
+
+    The case a unit test of the middleware cannot see: an exception never
+    returns through it, so a 500 is answered by the error handler outside
+    it, and without the handler's own copy carried none of these. Found in
+    review (Codex) on 2026-11-29.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from starlette.testclient import TestClient
+        path = "/api/__test_security_headers_boom"
+        if not any(getattr(r, "path", None) == path for r in server.app.routes):
+            @server.app.get(path)
+            async def _boom():
+                raise RuntimeError("deliberate, for the header test")
+        cls.path = path
+        cls.client = TestClient(server.app, raise_server_exceptions=False)
+
+    def test_an_ordinary_answer(self):
+        r = self.client.get("/api/health")
+        self.assertEqual(r.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(r.headers.get("x-frame-options"), "DENY")
+
+    def test_an_unexpected_error(self):
+        r = self.client.get(self.path)
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(r.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(r.headers.get("x-frame-options"), "DENY")
+        self.assertEqual(r.headers.get("referrer-policy"), "no-referrer")
+        self.assertIn("max-age=", r.headers.get("strict-transport-security", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
