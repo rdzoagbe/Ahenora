@@ -287,6 +287,11 @@
   .card:hover { transform: translateY(-3px); box-shadow: var(--shadow); }
   .card h3 { margin: 0 0 8px; font-size: 18.5px; font-weight: 700; letter-spacing: -0.01em; }
   .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  .card .ico svg { color: var(--orange-ink); }
+  .section-head .plan-note {
+    color: var(--ink); font-size: 15.5px; margin: 18px auto 0; max-width: 40em;
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 18px;
+  }
   .card .ico {
     width: 46px; height: 46px; border-radius: 13px; display: grid; place-items: center;
     background: var(--tint); margin-bottom: 16px; font-size: 22px;
@@ -557,47 +562,68 @@
         <span class="kicker">Ce qu'il y a dedans</span>
         <h2>Tout ce dont un foyer a vraiment besoin</h2>
         <p>Pas une énième liste de tâches — précisément ce qui passe à la trappe dans une famille chargée.</p>
+        <p class="plan-note">La formule gratuite suffit à deux adultes&nbsp;: l'agenda partagé, les tâches, les listes, la messagerie familiale et un petit coffre. Le côté enfants — corvées, étoiles et argent de poche — commence avec <a href="#plans">Famille</a>.</p>
       </div>
       <div class="grid">
         <div class="card">
-          <div class="ico">⭐</div>
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8-4.3-4.1 5.9-.8z"/></svg></div>
           <h3>Enfants, corvées et étoiles</h3>
           <p>Des étoiles pour les corvées faites, une récompense du week-end à mériter, l'argent de poche avec une échéance. Le mode enfant sur votre téléphone, un accès privé pour les ados.</p>
         </div>
         <div class="card">
-          <div class="ico">📋</div>
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg></div>
+          <h3>À qui le tour&nbsp;?</h3>
+          <p>Fini les «&nbsp;c'est pas juste&nbsp;!&nbsp;». La place devant, le choix du film, mettre la table&nbsp;: l'app se souvient de qui c'est le tour, et de qui vient après.</p>
+        </div>
+        <div class="card">
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div>
           <h3>Les tâches qui reviennent</h3>
           <p>Mots à signer, réponses à donner, sortir les poubelles. Attribuez-les, ajoutez des rappels, et laissez les routines revenir toutes seules.</p>
         </div>
         <div class="card">
-          <div class="ico">📅</div>
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></div>
           <h3>Un agenda partagé</h3>
           <p>Importez Google ou Outlook&nbsp;: vos événements deviennent des cartes sur lesquelles agir. Tout le monde voit la même semaine.</p>
         </div>
         <div class="card">
-          <div class="ico">🍽️</div>
-          <h3>Repas, courses et ce que ça coûte</h3>
-          <p>Planifiez les dîners de la semaine — ou demandez une recette à l'IA — et transformez le tout en une liste de courses partagée. Notez le montant de chaque course et voyez où part vraiment l'argent, par mois et par magasin.</p>
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9"/><path d="M3 3v6h6"/><path d="M9 12h6M12 9v6"/></svg></div>
+          <h3>Deux maisons, au même rythme</h3>
+          <p>Indiquez la garde alternée et l'agenda colore la semaine de chacun. Les notes de relais disent le reste&nbsp;: qui a le sac de foot, qui sort d'un rhume.</p>
         </div>
         <div class="card">
-          <div class="ico">📄</div>
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg></div>
+          <h3>Repas, courses et ce que ça coûte</h3>
+          <p>Planifiez les dîners de la semaine — ou demandez une recette à l'IA — et transformez le tout en une liste de courses partagée. Photographiez le ticket de caisse&nbsp;: le magasin, la date et le total sont remplis, à vous de vérifier. Voyez où part l'argent, par mois et par magasin.</p>
+        </div>
+        <div class="card">
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/></svg></div>
           <h3>Scannez les papiers</h3>
           <p>Photographiez un mot de l'école ou une carte de rendez-vous&nbsp;: il devient directement une tâche ou un document classé.</p>
         </div>
         <div class="card">
-          <div class="ico">🔒</div>
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
           <h3>Un coffre pour vos documents</h3>
           <p>Passeports, assurances, documents médicaux — classés par catégorie, privés à votre foyer.</p>
         </div>
-        <div class="card" style="border-color: color-mix(in srgb, var(--orange) 45%, var(--line)); background: linear-gradient(180deg, var(--tint), var(--card) 46%);">
-          <div class="ico">💬</div>
-          <h3>Messages familiaux <span style="font-size:11px; font-weight:800; letter-spacing:.05em; color:#fff; background:var(--orange); padding:2px 8px; border-radius:999px; vertical-align:middle;">NOUVEAU</span></h3>
+        <div class="card">
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg></div>
+          <h3>Prévenu avant l'échéance</h3>
+          <p>Indiquez la date de fin d'un passeport ou d'une assurance&nbsp;: vous êtes prévenu 30 jours avant, puis le jour même. Le prochain vaccin d'un enfant fonctionne de la même façon.</p>
+        </div>
+        <div class="card">
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
+          <h3>Messages familiaux</h3>
           <p>Parlez à votre coparent, à votre ado ou à la nounou sans quitter l'app — et laissez des mots que vos plus jeunes lisent sur le téléphone familial. Chaque conversation privée inclut un parent, par principe.</p>
         </div>
-        <div class="card" style="border-color: color-mix(in srgb, var(--orange) 45%, var(--line)); background: linear-gradient(180deg, var(--tint), var(--card) 46%);">
-          <div class="ico">🧑‍🎓</div>
-          <h3>Comptes ado <span style="font-size:11px; font-weight:800; letter-spacing:.05em; color:#fff; background:var(--orange); padding:2px 8px; border-radius:999px; vertical-align:middle;">NOUVEAU</span></h3>
+        <div class="card">
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></div>
+          <h3>Comptes ado</h3>
           <p>Offrez à votre ado de 13 à 17 ans son propre espace — uniquement ses tâches et les événements partagés, rien d'autre de la famille. Il gagne des étoiles que vous validez.</p>
+        </div>
+        <div class="card">
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></svg></div>
+          <h3>Anniversaires, cadeaux et Père Noël secret</h3>
+          <p>Les rappels d'anniversaire, une cagnotte cadeau pour offrir à plusieurs, et un tirage du Père Noël secret où chacun ne voit que son propre tirage — même les cousins sans l'app, grâce à un lien privé.</p>
         </div>
       </div>
     </div>
