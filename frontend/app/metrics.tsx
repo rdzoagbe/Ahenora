@@ -190,7 +190,6 @@ export default function MetricsScreen() {
     params?.billing ? 'billing' : params?.support ? 'support' : null;
   const following = useRef(true);
   const followStop = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const followFirst = useRef(true);
   const topRef = useRef<View>(null);
   const billingRef = useRef<View>(null);
   const supportRef = useRef<View>(null);
@@ -209,9 +208,13 @@ export default function MetricsScreen() {
       section.measureInWindow((_sx, sectionY) => {
         if (!following.current) return;
         const y = Math.max(0, sectionY - topY);
-        const animated = followFirst.current;
-        followFirst.current = false;
-        scrollRef.current?.scrollTo({ y, animated });
+        // Never animated, and a frame later. On Android an animated scroll
+        // keeps running underneath a later correction and drags the page
+        // back to the old place; and a scroll sent in the same batch as the
+        // layout that grew the page is cut short at the old height.
+        requestAnimationFrame(() => {
+          if (following.current) scrollRef.current?.scrollTo({ y, animated: false });
+        });
       });
     });
   }, [jumpTo, stopFollowing]);
