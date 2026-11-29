@@ -154,7 +154,11 @@ class TheNotificationLeadsSomewhere(unittest.TestCase):
         with open(metrics, encoding="utf-8") as fh:
             body = fh.read()
         self.assertIn("metrics-support", body)
-        self.assertIn("scrollTo({ y: supportY.current", body)
+        # Followed while the reports above it load, not jumped to once: the
+        # one-shot jump aimed at where the inbox sat on an empty page, and the
+        # page then grew above it (reported 2026-11-29).
+        self.assertIn("ref={supportRef}", body)
+        self.assertIn("onContentSizeChange={follow}", body)
 
 
 if __name__ == "__main__":
