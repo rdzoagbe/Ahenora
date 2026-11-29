@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, TextInput, StyleSheet, ScrollView, RefreshControl, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -80,6 +80,11 @@ function lastSeenLabel(iso: string | null): string {
  * it would put the same weight on the one you can still act on and the one you
  * cannot.
  */
+// How long a section opened from a notification is kept in view while the
+// reports above it arrive. Long enough for a slow connection, short enough
+// that the page is never moved under somebody who has started reading.
+const FOLLOW_MS = 8000;
+
 const AT_RISK_EVENTS = new Set(['BILLING_ISSUE', 'CANCELLATION']);
 
 function isAtRisk(e: BillingEvent): boolean {
@@ -173,10 +178,44 @@ export default function MetricsScreen() {
   // as arriving at it.
   const params = useLocalSearchParams<{ support?: string; billing?: string }>();
   const scrollRef = useRef<ScrollView>(null);
-  const supportY = useRef(0);
-  const billingY = useRef(0);
-  const jumped = useRef(false);
-  const jumpedBilling = useRef(false);
+  // Which section a notification asked for, and for how long we keep it in
+  // view. This page loads a dozen reports one after another, and each one
+  // that arrives above the section pushes it further down. Jumping once, on
+  // the first layout, aimed at where the section sat while the page was still
+  // empty: the tap on "A household cancelled" opened the charts at the top
+  // with Billing 4,500 px below (reported 2026-11-29). So the section is
+  // followed while it moves, until the reader touches the page or the
+  // reports have had time to land.
+  const jumpTo: 'billing' | 'support' | null =
+    params?.billing ? 'billing' : params?.support ? 'support' : null;
+  const following = useRef(true);
+  const followStop = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const followFirst = useRef(true);
+  const topRef = useRef<View>(null);
+  const billingRef = useRef<View>(null);
+  const supportRef = useRef<View>(null);
+  const stopFollowing = useCallback(() => { following.current = false; }, []);
+  // Measured, not remembered from onLayout: on the web a layout event fires
+  // when a view changes SIZE, and a heading pushed down the page keeps its
+  // size. Its distance from the top of the content is the same number
+  // wherever the page happens to be scrolled.
+  const follow = useCallback(() => {
+    if (!jumpTo || !following.current) return;
+    const section = jumpTo === 'billing' ? billingRef.current : supportRef.current;
+    const top = topRef.current;
+    if (!section || !top) return;
+    if (!followStop.current) followStop.current = setTimeout(stopFollowing, FOLLOW_MS);
+    top.measureInWindow((_x, topY) => {
+      section.measureInWindow((_sx, sectionY) => {
+        if (!following.current) return;
+        const y = Math.max(0, sectionY - topY);
+        const animated = followFirst.current;
+        followFirst.current = false;
+        scrollRef.current?.scrollTo({ y, animated });
+      });
+    });
+  }, [jumpTo, stopFollowing]);
+  useEffect(() => () => { if (followStop.current) clearTimeout(followStop.current); }, []);
   const [showClosedTickets, setShowClosedTickets] = useState(false);
   const [showAllSubs, setShowAllSubs] = useState(false);
   const [billing, setBilling] = useState<BillingEventLog | null>(null);
@@ -306,9 +345,14 @@ export default function MetricsScreen() {
 
         <ScrollView
           ref={scrollRef}
+          onScrollBeginDrag={stopFollowing}
+          onTouchStart={stopFollowing}
+          onContentSizeChange={follow}
+          {...(Platform.OS === 'web' ? { onWheel: stopFollowing } as object : null)}
           contentContainerStyle={styles.scroll}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={ui.muted} />}
         >
+          <View ref={topRef} collapsable={false} />
           <Text style={styles.title}>Usage</Text>
           <Text style={styles.subtitle}>Last 14 days · first-party, count-only</Text>
 
@@ -977,15 +1021,10 @@ export default function MetricsScreen() {
               the form stored these and told nobody; the older ones here are
               the messages that were never answered. */}
           <View
+            ref={supportRef}
+            collapsable={false}
             testID="metrics-support"
-            onLayout={(e) => {
-              supportY.current = e.nativeEvent.layout.y;
-              if (params?.support && !jumped.current) {
-                jumped.current = true;
-                requestAnimationFrame(() =>
-                  scrollRef.current?.scrollTo({ y: supportY.current, animated: true }));
-              }
-            }}
+            onLayout={follow}
           >
             <Text style={styles.sectionTitle}>Support inbox</Text>
           </View>
@@ -1138,15 +1177,10 @@ export default function MetricsScreen() {
               and then hides it is worse than none — it spends the one moment
               you had somebody's attention. */}
           <View
+            ref={billingRef}
+            collapsable={false}
             testID="metrics-billing"
-            onLayout={(e) => {
-              billingY.current = e.nativeEvent.layout.y;
-              if (params?.billing && !jumpedBilling.current) {
-                jumpedBilling.current = true;
-                requestAnimationFrame(() =>
-                  scrollRef.current?.scrollTo({ y: billingY.current, animated: true }));
-              }
-            }}
+            onLayout={follow}
           >
             <Text style={styles.sectionTitle}>Billing events</Text>
           </View>

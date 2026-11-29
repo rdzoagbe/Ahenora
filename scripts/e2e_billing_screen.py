@@ -219,6 +219,30 @@ async def run(r):
         await page.screenshot(path="billing_screen.png", full_page=False)
         r["no_js_errors_on_the_money_screen"] = not errs
 
+        # --- arriving from the notification ---------------------------------
+        #
+        # "A household cancelled" opens this page with ?billing=1, and it used
+        # to open at the top: the jump was made once, on the first layout,
+        # when the dozen reports above Billing had not loaded yet, and each
+        # one that arrived pushed the section further below the screen
+        # (reported 2026-11-29, measured here at 4,560 px down). A fresh page
+        # each time, because that is what a tap is.
+        async def lands_on(param, testid):
+            p2 = await ctx.new_page()
+            await p2.route("**/api/**", route)
+            await p2.goto(f"{WEB}/metrics?{param}=1", wait_until="domcontentloaded")
+            try:
+                await p2.wait_for_selector("text=BILLING_ISSUE", timeout=25000)
+            except Exception:
+                pass
+            await p2.wait_for_timeout(2500)
+            box = await p2.locator(f'[data-testid="{testid}"]').bounding_box()
+            await p2.close()
+            return bool(box) and 0 <= box["y"] < 300
+
+        r["the_billing_alert_opens_at_billing"] = await lands_on("billing", "metrics-billing")
+        r["the_support_alert_opens_at_the_inbox"] = await lands_on("support", "metrics-support")
+
         # --- and again in DARK, which is the theme this screen is read in ----
         #
         # The tint is built from theme-aware tokens on the argument that dark
