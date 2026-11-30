@@ -2527,6 +2527,8 @@ def build_invite_email(to_email: str, invite_url: str, inviter_name: str, invite
 
 
 async def send_invite_email(to_email: str, invite_url: str, inviter_name: str, inviter_email: str = "", relationship: str = "") -> dict:
+    if is_reserved_test_address(to_email):
+        return dict(RESERVED_ADDRESS_SKIP)
     if not RESEND_API_KEY or not INVITE_FROM_EMAIL:
         return {
             "sent": False,
@@ -6380,6 +6382,27 @@ async def list_client_errors(user=Depends(require_user)):
 _SMOKE_EMAIL_RE = re.compile(r"^smoke-[a-z0-9\-]+@household-coo\.smoke$")
 
 
+def is_reserved_test_address(address: str) -> bool:
+    """True for the smoke test's made-up addresses, which must never be mailed.
+
+    `.smoke` is not a real top-level domain, so every message sent there
+    bounces. The production smoke test invites a fresh one on every run, and
+    each invite went out through Resend: the dashboard on 2026-11-30 was a
+    column of "Bounced" rows, one per deploy. Bounces count against the
+    sender's reputation, which is what decides whether a real family's invite
+    or password code lands in the inbox, so these are stopped here rather than
+    left to fail.
+
+    The whole domain, not only the smoke-cleanup pattern: anything at it is
+    ours and undeliverable, the fixed inviter account included.
+    """
+    return (address or "").strip().lower().endswith("@household-coo.smoke")
+
+
+RESERVED_ADDRESS_SKIP = {"sent": False, "provider": "skipped",
+                         "error": "Reserved test address; not emailed."}
+
+
 class SmokeCleanupIn(BaseModel):
     # Families this account created and abandoned (its pre-join solo family);
     # deleted only if actually empty by the time everything above is gone.
@@ -6391,6 +6414,11 @@ async def _resend_send(payload: dict) -> dict:
     """POST an email to Resend. Shared by the invite and the deletion receipt.
     The explicit User-Agent matters: Resend's Cloudflare edge 403s the default
     urllib agent before the request ever reaches the API."""
+    recipients = payload.get("to") or []
+    if isinstance(recipients, str):
+        recipients = [recipients]
+    if recipients and all(is_reserved_test_address(r) for r in recipients):
+        return dict(RESERVED_ADDRESS_SKIP)
     def _send():
         req = urllib.request.Request(
             "https://api.resend.com/emails",
