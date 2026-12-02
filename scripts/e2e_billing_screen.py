@@ -231,6 +231,7 @@ async def run(r):
             p2 = await ctx.new_page()
             await p2.route("**/api/**", route)
             await p2.goto(f"{WEB}/metrics?{param}=1", wait_until="domcontentloaded")
+            opened = asyncio.get_running_loop().time()
             try:
                 await p2.wait_for_selector("text=BILLING_ISSUE", timeout=25000)
             except Exception:
@@ -250,9 +251,14 @@ async def run(r):
                         const y = el.getBoundingClientRect().y;
                         return y >= 0 && y < 300;
                     }""", arg=sel, timeout=12000)
-                await p2.wait_for_timeout(1000)
             except Exception:
                 pass
+            # Then judged where it rests once the page has let go: the
+            # follow window is 8s from opening, and a report that lands after
+            # an early success could still push the section away (review).
+            settle = 9.5 - (asyncio.get_running_loop().time() - opened)
+            if settle > 0:
+                await p2.wait_for_timeout(int(settle * 1000))
             box = await p2.locator(sel).bounding_box()
             await p2.close()
             ok = bool(box) and 0 <= box["y"] < 300
