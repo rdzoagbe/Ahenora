@@ -51,7 +51,8 @@ class AFailedJoinLeavesNoTrace(unittest.TestCase):
         now = server.utcnow()
         # A household with its two parents already in place.
         await self.db["families"].insert_one({
-            "family_id": "fam_full", "plan": "village", "updated_at": now})
+            "family_id": "fam_full", "plan": "village", "billing_cycle": "monthly",
+            "grandfathered": False, "updated_at": now})
         for mid, uid, name, role, days in (
                 ("m_owner", "u_owner", "Owner", "Parent", 0),
                 ("m_co", "u_co", "Co", "Co-parent", 5)):
@@ -168,6 +169,59 @@ class AFailedJoinLeavesNoTrace(unittest.TestCase):
             run(server.join_household(self.db, new, "fam_full", "Parent",
                                       new_account=True))
         self.assertIsNone(run(self.db["users"].find_one({"user_id": "u_new"})))
+
+    def test_a_refused_teen_join_keeps_the_child_profile_and_its_history(self):
+        # A teen invite for a child whose name matches a recorded profile, with
+        # the household already full of parents' worth of cap: the refusal used
+        # to arrive after the child's profile had been deleted.
+        run(self.db["family_members"].insert_one({
+            "member_id": "m_kid", "family_id": "fam_full", "name": "Outsider",
+            "role": "Child", "age": 14, "created_at": server.utcnow()}))
+        run(self.db["families"].update_one(
+            {"family_id": "fam_full"}, {"$set": {"plan": "free"}}))
+        invite = self._invite(is_teen=True, relationship=None)
+        real = server.count_young_people
+
+        async def full(database, family_id):
+            return 999
+        server.count_young_people = full
+        try:
+            with self.assertRaises(HTTPException) as ctx:
+                run(server._accept_invite_for_user(
+                    self.db, self._outsider(), invite, "fam_full"))
+        finally:
+            server.count_young_people = real
+        self.assertEqual(ctx.exception.status_code, 402)
+        ids = [m["member_id"] for m in self.db["family_members"].rows
+               if m["family_id"] == "fam_full"]
+        self.assertIn("m_kid", ids)
+        self.assertEqual(self._outsider()["family_id"], "fam_out")
+
+    def test_a_successful_teen_join_still_retires_the_matching_child(self):
+        run(self.db["family_members"].insert_one({
+            "member_id": "m_kid", "family_id": "fam_full", "name": "Outsider",
+            "role": "Child", "age": 14, "created_at": server.utcnow()}))
+        invite = self._invite(is_teen=True, relationship=None)
+        run(server._accept_invite_for_user(
+            self.db, self._outsider(), invite, "fam_full"))
+        ids = [m["member_id"] for m in self.db["family_members"].rows
+               if m["family_id"] == "fam_full"]
+        self.assertNotIn("m_kid", ids)
+        self.assertEqual(len(self._rows_for("u_out", "fam_full")), 1)
+
+    def test_an_account_with_no_household_is_not_left_in_the_refused_one(self):
+        run(self.db["users"].update_one(
+            {"user_id": "u_out"}, {"$unset": {"family_id": ""}}))
+        invite = self._invite()
+        with self.assertRaises(HTTPException):
+            run(server.join_household(self.db, self._outsider() | {"family_id": "fam_full"},
+                                      "fam_full", "Parent", previous_family_id=None))
+        run(self.db["users"].update_one(
+            {"user_id": "u_out"}, {"$set": {"family_id": "fam_full"}}))
+        with self.assertRaises(HTTPException):
+            run(server.join_household(self.db, self._outsider(), "fam_full", "Parent",
+                                      previous_family_id=None))
+        self.assertNotIn("family_id", self._outsider())
 
     def test_a_good_join_is_untouched(self):
         invite = self._invite(relationship="Grandma")

@@ -3058,10 +3058,15 @@ async def join_household(database: Any, user: dict, target_family_id: str,
                 await database["users"].delete_one({"user_id": user["user_id"]})
             else:
                 undo: dict = {"$set": {"updated_at": utcnow()}}
+                gone = {k: "" for k, was in flags_before.items() if not was}
                 if previous_family_id:
                     undo["$set"]["family_id"] = previous_family_id
                     user["family_id"] = previous_family_id
-                gone = {k: "" for k, was in flags_before.items() if not was}
+                else:
+                    # The account had no household before: it must not be left
+                    # pointing at the one it was refused.
+                    gone["family_id"] = ""
+                    user.pop("family_id", None)
                 if gone:
                     undo["$unset"] = gone
                     for k in gone:
@@ -3098,6 +3103,9 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
         # no login — so they don't appear (or count) twice.
         teen_name = (user.get("name") or "").strip().lower()
         retired_child_ids: List[str] = []
+        # Collected here, deleted only once the join is certain to succeed: the
+        # plan-limit and parent-cap refusals below used to fire AFTER the child
+        # profile (and its stars history) had already been deleted.
         async for m in database["family_members"].find({"family_id": family_id}, {"_id": 0}):
             if (m.get("role") or "").strip().lower() == "child" and not m.get("user_id") \
                and (m.get("name") or "").strip().lower() == teen_name and teen_name:
@@ -3111,10 +3119,18 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
                         status_code=400,
                         detail="That person is recorded as under 13. An account of their own "
                                "is for 13 and over.")
-                await database["family_members"].delete_one({"member_id": m["member_id"]})
                 retired_child_ids.append(m["member_id"])
     else:
         retired_child_ids = []
+
+    async def _retire_children(replacement_member_id: Optional[str]) -> None:
+        # Delete the managed child profile(s) the teen replaces and hand their
+        # place in any "whose turn?" rotation to the teen, together: a rotation
+        # left holding someone who is gone passes the turn to nobody.
+        for old in retired_child_ids:
+            await database["family_members"].delete_one({"member_id": old})
+            await _turns_without_member(database, family_id, old,
+                                        replacement=replacement_member_id)
 
     existing = await database["family_members"].find_one(
         {
@@ -3127,8 +3143,7 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
         {"_id": 0},
     )
     if existing:
-        for old in retired_child_ids:
-            await _turns_without_member(database, family_id, old, replacement=existing.get("member_id"))
+        await _retire_children(existing.get("member_id"))
         return existing
 
     # Backstop the young-people cap at accept time, the way the parent cap is
@@ -3171,8 +3186,7 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
     }
     await database["family_members"].insert_one(member)
     # The teen takes the child profile's place in any "whose turn?" rotation.
-    for old in retired_child_ids:
-        await _turns_without_member(database, family_id, old, replacement=member["member_id"])
+    await _retire_children(member["member_id"])
     return member
 
 
