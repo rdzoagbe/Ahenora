@@ -377,20 +377,46 @@ class InviterCompletesJoin(LoginJoinsFamily):
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(db["users"].rows[0]["family_id"], "fam_solo")
 
-    def test_the_invitees_own_app_read_is_what_unlocks_it(self):
-        # The whole path: not seen -> refused; the invitee's app reads its
-        # invitations -> allowed.
+    def _session(self, db, user_id, raw="sess-token"):
+        db["user_sessions"].rows.append(
+            {"token_hash": server.sha256(raw), "user_id": user_id,
+             "expires_at": server.utcnow() + timedelta(days=1)})
+        return f"Bearer {raw}"
+
+    def test_listing_invitations_does_not_count_as_seeing_them(self):
+        # The app shows only the first one in the list, so listing must not
+        # stamp any of them.
+        db = self._db()
+        server.get_db = lambda: db
+        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+                "family_id": "fam_solo"}
+        asyncio.run(server.invites_for_me(user=wife))
+        self.assertNotIn("seen_by_user_id", db["family_invites"].rows[0])
+
+    def test_the_invitees_own_app_showing_it_is_what_unlocks_it(self):
         db = self._db()
         server.get_db = lambda: db
         from fastapi import HTTPException
         with self.assertRaises(HTTPException):
             asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
-        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
-                "family_id": "fam_solo"}
-        asyncio.run(server.invites_for_me(user=wife))
+        auth = self._session(db, "u_wife")
+        asyncio.run(server._note_invite_seen_by_session(
+            db, db["family_invites"].rows[0], auth))
         self.assertEqual(db["family_invites"].rows[0]["seen_by_user_id"], "u_wife")
         res = asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
         self.assertTrue(res["joined"])
+
+    def test_only_the_invited_address_can_be_the_one_who_saw_it(self):
+        db = self._db()
+        server.get_db = lambda: db
+        inv = db["family_invites"].rows[0]
+        # Signed in, but as the inviter (not the invited address).
+        auth = self._session(db, "u_roland", raw="roland-token")
+        asyncio.run(server._note_invite_seen_by_session(db, inv, auth))
+        # No session at all, and a junk header.
+        asyncio.run(server._note_invite_seen_by_session(db, inv, ""))
+        asyncio.run(server._note_invite_seen_by_session(db, inv, "Bearer nope"))
+        self.assertNotIn("seen_by_user_id", db["family_invites"].rows[0])
 
     def test_an_expired_or_revoked_invite_cannot_be_completed(self):
         # Even if it was seen long ago.

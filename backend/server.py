@@ -9808,11 +9808,9 @@ async def invites_for_me(
             continue
         # Seen in the app counts as opened: the join card is the invitation.
         await _mark_invite_opened(database, item)
-        # And who saw it, by their own signed-in session. "Opened" above is
-        # also stamped by anyone holding the link, so it proves nothing about
-        # the invitee; this does, and "Add now" asks for it (see
-        # complete_family_invite).
-        await _mark_invite_seen_by(database, item, user.get("user_id"))
+        # NOT stamped as seen here: the app shows only the first invitation
+        # of this list, so "seen" is recorded when one specific invitation is
+        # fetched for display (see family_invite_lookup).
         inviter = await database["users"].find_one(
             {"user_id": item.get("created_by_user_id")},
             {"_id": 0},
@@ -11644,7 +11642,7 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
 
 
 @app.get("/api/family/invite/{token}")
-async def family_invite_lookup(token: str):
+async def family_invite_lookup(token: str, authorization: str = Header(default="")):
     database = get_db()
     invite = await database["family_invites"].find_one({"token": token}, {"_id": 0})
     if not invite:
@@ -11669,6 +11667,7 @@ async def family_invite_lookup(token: str):
                 "expires_at": None, "handover": None, "household": None}
 
     await _mark_invite_opened(database, invite)
+    await _note_invite_seen_by_session(database, invite, authorization)
 
     # What is waiting on the other side of the link. An invitation that shows
     # only who sent it asks somebody to sign up for an unknown; showing the
@@ -11732,6 +11731,27 @@ async def _mark_invite_opened(database, invite: dict) -> None:
         {"invite_id": invite["invite_id"], "opened_at": None},
         {"$set": {"opened_at": now}})
     invite["opened_at"] = now
+
+
+async def _note_invite_seen_by_session(database, invite: dict, authorization) -> None:
+    """Stamp "seen" when the invited person's own signed-in app fetches this
+    invitation to show it. A link opened with no session, or by an account
+    whose email is not the invited address, never stamps anything. Read-only
+    session check: it neither renews the session nor counts as activity."""
+    if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
+        return
+    token = authorization.replace("Bearer ", "", 1).strip()
+    session = await database["user_sessions"].find_one(
+        {"token_hash": sha256(token), "expires_at": {"$gt": utcnow()}}, {"_id": 0})
+    if not session or session.get("kind") == "child":
+        return
+    user = await database["users"].find_one({"user_id": session["user_id"]}, {"_id": 0})
+    if not user or user.get("is_teen"):
+        return
+    invited = (invite.get("email") or "").strip().lower()
+    if not invited or (user.get("email") or "").strip().lower() != invited:
+        return
+    await _mark_invite_seen_by(database, invite, user.get("user_id"))
 
 
 async def _mark_invite_seen_by(database, invite: dict, user_id: Optional[str]) -> None:
