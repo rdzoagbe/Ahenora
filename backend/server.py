@@ -19641,6 +19641,11 @@ def _clean_contact(contact: Optional[str]) -> Optional[str]:
     return kept[:24] or None
 
 
+# Most "keep apart" pairs a draw will take: 60 people have 1,770 distinct
+# pairs, so more than this can only be repeats or garbage.
+MAX_SANTA_EXCLUSIONS = 2000
+
+
 class SantaParticipantIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     # A household member the participant maps to (so they reveal in-app and are
@@ -19660,7 +19665,7 @@ class SantaDrawIn(BaseModel):
     participants: List[SantaParticipantIn] = Field(default_factory=list)
     # Symmetric "keep apart" pairs, as pairs of participant names. Names are the
     # stable handle the client has before pids exist; resolved to pids on save.
-    exclusions: List[List[str]] = Field(default_factory=list)
+    exclusions: List[List[str]] = Field(default_factory=list, max_length=MAX_SANTA_EXCLUSIONS)
 
 
 # Editing is the same shape; every field optional so only what's sent changes.
@@ -19669,11 +19674,52 @@ class SantaDrawEditIn(BaseModel):
     budget: Optional[float] = Field(default=None, ge=0, le=1_000_000)
     draw_by: Optional[str] = Field(default=None, max_length=40)
     participants: Optional[List[SantaParticipantIn]] = None
-    exclusions: Optional[List[List[str]]] = None
+    exclusions: Optional[List[List[str]]] = Field(default=None, max_length=MAX_SANTA_EXCLUSIONS)
     clear_budget: bool = False
 
 
 MAX_SANTA_PARTICIPANTS = 60
+
+
+def _derange_matching(pids: List[str], excluded: set) -> Optional[dict]:
+    """A valid assignment found by bipartite matching, or None if none exists.
+
+    Polynomial (Kuhn's augmenting paths, O(n * edges): a few hundred
+    thousand steps at 60 people), so it is a safe answer to "is any draw
+    possible at all?" and a safe fallback when the random search below runs
+    out of budget. Givers and receivers are shuffled so the result still
+    varies."""
+    givers = pids[:]
+    random.shuffle(givers)
+    options = {}
+    for g in givers:
+        opts = [r for r in pids if r != g and frozenset({g, r}) not in excluded]
+        random.shuffle(opts)
+        options[g] = opts
+        if not opts:
+            return None
+    owner: dict = {}                      # receiver -> giver
+
+    def augment(g: str, seen: set) -> bool:
+        for r in options[g]:
+            if r in seen:
+                continue
+            seen.add(r)
+            if r not in owner or augment(owner[r], seen):
+                owner[r] = g
+                return True
+        return False
+
+    for g in givers:
+        if not augment(g, set()):
+            return None
+    return {g: r for r, g in owner.items()}
+
+
+# How many placements the random search may try before it hands over to the
+# matching. Plenty for any real family (it finishes in a handful), and a hard
+# ceiling for a hostile or unlucky list of "keep apart" pairs.
+DERANGE_NODE_BUDGET = 20000
 
 
 def _derange(pids: List[str], excluded: set) -> Optional[dict]:
@@ -19681,30 +19727,43 @@ def _derange(pids: List[str], excluded: set) -> Optional[dict]:
 
     Returns {giver_pid: receiver_pid} where every giver gives once, every
     receiver receives once, no one draws themselves, and no `excluded`
-    frozenset({a, b}) pair is matched (in either direction). Randomised
-    backtracking: it tries random receivers and backs out of dead ends, so it
-    both finds a valid draw whenever one exists AND varies the result run to
-    run. Family draws are tiny (well under a hundred people), so the search is
-    effectively instant."""
+    frozenset({a, b}) pair is matched (in either direction).
+
+    First the matching answers whether ANY draw exists, in polynomial time.
+    (Backtracking alone can run for an astronomically long time on a list that
+    has no valid draw, and it runs on the server's only event loop: a security
+    scan found one request could freeze every household.) Then a randomised
+    backtracking search, capped at DERANGE_NODE_BUDGET placements, varies the
+    result run to run; if it ever runs out of budget the matching result is
+    used, so a valid draw is always returned when one exists, quickly."""
     n = len(pids)
     if n < 2:
+        return None
+    fallback = _derange_matching(pids, excluded)
+    if fallback is None:
         return None
     givers = pids[:]
     random.shuffle(givers)
     used: set = set()
     assignment: dict = {}
+    nodes = 0
+
+    class _OutOfBudget(Exception):
+        pass
 
     def bad(g: str, r: str) -> bool:
         return g == r or frozenset({g, r}) in excluded
 
     def bt(i: int) -> bool:
+        nonlocal nodes
         if i == len(givers):
             return True
+        nodes += 1
+        if nodes > DERANGE_NODE_BUDGET:
+            raise _OutOfBudget()
         g = givers[i]
         candidates = [r for r in pids if r not in used and not bad(g, r)]
         random.shuffle(candidates)
-        # Most-constrained-first would be faster, but for these sizes plain
-        # randomised order is instant and keeps draws varied.
         for r in candidates:
             assignment[g] = r
             used.add(r)
@@ -19714,7 +19773,12 @@ def _derange(pids: List[str], excluded: set) -> Optional[dict]:
             del assignment[g]
         return False
 
-    return assignment if bt(0) else None
+    try:
+        if bt(0):
+            return assignment
+    except _OutOfBudget:
+        pass
+    return fallback
 
 
 async def _build_participants(database, family_id: str, items: List[SantaParticipantIn]) -> list:
