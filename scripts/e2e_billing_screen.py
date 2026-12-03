@@ -231,14 +231,41 @@ async def run(r):
             p2 = await ctx.new_page()
             await p2.route("**/api/**", route)
             await p2.goto(f"{WEB}/metrics?{param}=1", wait_until="domcontentloaded")
+            opened = asyncio.get_running_loop().time()
             try:
                 await p2.wait_for_selector("text=BILLING_ISSUE", timeout=25000)
             except Exception:
                 pass
-            await p2.wait_for_timeout(2500)
-            box = await p2.locator(f'[data-testid="{testid}"]').bounding_box()
+            # Waited for, not sampled once at a fixed moment. A slow runner
+            # can still be laying the page out at 2.5s, and a single look then
+            # failed a pull request whose packages pass here every time
+            # (#810, 2026-12-02). Up to 12s: well past the page's 8s follow
+            # window, so a section that drifts away after it lets go still
+            # fails.
+            sel = f'[data-testid="{testid}"]'
+            try:
+                await p2.wait_for_function(
+                    """(sel) => {
+                        const el = document.querySelector(sel);
+                        if (!el) return false;
+                        const y = el.getBoundingClientRect().y;
+                        return y >= 0 && y < 300;
+                    }""", arg=sel, timeout=12000)
+            except Exception:
+                pass
+            # Then judged where it rests once the page has let go: the
+            # follow window is 8s from opening, and a report that lands after
+            # an early success could still push the section away (review).
+            settle = 9.5 - (asyncio.get_running_loop().time() - opened)
+            if settle > 0:
+                await p2.wait_for_timeout(int(settle * 1000))
+            box = await p2.locator(sel).bounding_box()
             await p2.close()
-            return bool(box) and 0 <= box["y"] < 300
+            ok = bool(box) and 0 <= box["y"] < 300
+            if not ok:
+                # Where it ended up, so a failure says something next time.
+                print(f"  {testid} ended at y={box and round(box['y'])}")
+            return ok
 
         r["the_billing_alert_opens_at_billing"] = await lands_on("billing", "metrics-billing")
         r["the_support_alert_opens_at_the_inbox"] = await lands_on("support", "metrics-support")
