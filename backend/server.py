@@ -3022,14 +3022,60 @@ async def _enforce_parent_limit(database: Any, family_id: str, relationship: Opt
     named role, not a parent, and is never blocked here. The message names the
     way forward rather than just refusing.
     """
-    if _clean_invite_text(relationship):
-        return  # a named family member, not a co-parent
+    named = _clean_invite_text(relationship)
+    # "Parent" / "Co-parent" typed into the relationship box becomes the Parent
+    # role on joining (see invite_member_role), so it is a co-parent invite and
+    # counts, exactly like an empty one. Any other name is a family member.
+    if named and not _is_parent_role(named):
+        return
     if await _count_parents(database, family_id) >= MAX_PARENTS:
         raise HTTPException(
             status_code=409,
             detail="This household already has two parents. To add someone else, "
                    "invite them as a family member and give them a role.",
         )
+
+
+async def join_household(database: Any, user: dict, target_family_id: str,
+                         role: Optional[str], *, previous_family_id: Optional[str] = None,
+                         new_account: bool = False) -> None:
+    """add_user_to_family_if_needed, with the half-done join undone on failure.
+
+    Every join path points the account at the household FIRST and writes its
+    member row afterwards; when the second step is refused (an under-13 teen
+    invite, a database error) the account was left in the household with no
+    member row and, for a teen or helper, with the restriction flag already
+    set. A row-less member then read as "the owner" to the member-removal
+    route (a security scan, 2026-12). Now the join is all or nothing: a new
+    account is removed again, an existing one is put back where it was, and
+    the original error still reaches the caller."""
+    flags_before = {k: bool(user.get(k)) for k in ("is_teen", "is_helper")}
+    try:
+        await add_user_to_family_if_needed(database, user, target_family_id, role)
+    except Exception:
+        try:
+            if new_account:
+                await database["users"].delete_one({"user_id": user["user_id"]})
+            else:
+                undo: dict = {"$set": {"updated_at": utcnow()}}
+                gone = {k: "" for k, was in flags_before.items() if not was}
+                if previous_family_id:
+                    undo["$set"]["family_id"] = previous_family_id
+                    user["family_id"] = previous_family_id
+                else:
+                    # The account had no household before: it must not be left
+                    # pointing at the one it was refused.
+                    gone["family_id"] = ""
+                    user.pop("family_id", None)
+                if gone:
+                    undo["$unset"] = gone
+                    for k in gone:
+                        user.pop(k, None)
+                await database["users"].update_one({"user_id": user["user_id"]}, undo)
+        except Exception as exc:  # never hide the original failure behind the undo
+            log.error("could not undo a failed household join for %s: %s",
+                      user.get("user_id"), exc)
+        raise
 
 
 async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str,
@@ -3057,6 +3103,9 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
         # no login — so they don't appear (or count) twice.
         teen_name = (user.get("name") or "").strip().lower()
         retired_child_ids: List[str] = []
+        # Collected here, deleted only once the join is certain to succeed: the
+        # plan-limit and parent-cap refusals below used to fire AFTER the child
+        # profile (and its stars history) had already been deleted.
         async for m in database["family_members"].find({"family_id": family_id}, {"_id": 0}):
             if (m.get("role") or "").strip().lower() == "child" and not m.get("user_id") \
                and (m.get("name") or "").strip().lower() == teen_name and teen_name:
@@ -3070,10 +3119,18 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
                         status_code=400,
                         detail="That person is recorded as under 13. An account of their own "
                                "is for 13 and over.")
-                await database["family_members"].delete_one({"member_id": m["member_id"]})
                 retired_child_ids.append(m["member_id"])
     else:
         retired_child_ids = []
+
+    async def _retire_children(replacement_member_id: Optional[str]) -> None:
+        # Delete the managed child profile(s) the teen replaces and hand their
+        # place in any "whose turn?" rotation to the teen, together: a rotation
+        # left holding someone who is gone passes the turn to nobody.
+        for old in retired_child_ids:
+            await database["family_members"].delete_one({"member_id": old})
+            await _turns_without_member(database, family_id, old,
+                                        replacement=replacement_member_id)
 
     existing = await database["family_members"].find_one(
         {
@@ -3086,8 +3143,7 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
         {"_id": 0},
     )
     if existing:
-        for old in retired_child_ids:
-            await _turns_without_member(database, family_id, old, replacement=existing.get("member_id"))
+        await _retire_children(existing.get("member_id"))
         return existing
 
     # Backstop the young-people cap at accept time, the way the parent cap is
@@ -3097,7 +3153,10 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
     if is_teen_role:
         sub = await build_subscription(family_id)
         max_young = sub["limits"].get("max_children", 2)
-        if await count_young_people(database, family_id) >= max_young:
+        # The profiles this teen replaces are still stored (they are deleted
+        # only once the join is certain), but replacing a child with a teen
+        # adds nobody to the household: do not count them against the cap.
+        if await count_young_people(database, family_id) - len(retired_child_ids) >= max_young:
             raise HTTPException(
                 status_code=402,
                 detail={"error": "plan_limit", "feature": "max_children",
@@ -3130,8 +3189,7 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
     }
     await database["family_members"].insert_one(member)
     # The teen takes the child profile's place in any "whose turn?" rotation.
-    for old in retired_child_ids:
-        await _turns_without_member(database, family_id, old, replacement=member["member_id"])
+    await _retire_children(member["member_id"])
     return member
 
 
@@ -7242,7 +7300,8 @@ async def exchange_session(payload: SessionIn):
                 "created_at": utcnow(),
             })
         else:
-            await add_user_to_family_if_needed(database, user, target_family_id, invite_member_role(invite))
+            await join_household(database, user, target_family_id,
+                                 invite_member_role(invite), new_account=True)
     else:
         updates = {
             "email": email,
@@ -7261,7 +7320,8 @@ async def exchange_session(payload: SessionIn):
         user = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
 
         if target_family_id:
-            await add_user_to_family_if_needed(database, user, target_family_id, invite_member_role(invite))
+            await join_household(database, user, target_family_id,
+                                 invite_member_role(invite), previous_family_id=old_family_id)
             await _bring_children_along(database, old_family_id, target_family_id)
 
     if invite:
@@ -7401,8 +7461,8 @@ async def exchange_apple_session(payload: AppleSessionIn):
         if not target_family_id:
             await _seed_new_family(database, user, family_id, email, name)
         else:
-            await add_user_to_family_if_needed(database, user, target_family_id,
-                                               invite_member_role(invite))
+            await join_household(database, user, target_family_id,
+                                 invite_member_role(invite), new_account=True)
     else:
         # Never blank a stored name: Apple only sends it the first time.
         updates = {"updated_at": utcnow()}
@@ -7416,8 +7476,8 @@ async def exchange_apple_session(payload: AppleSessionIn):
         await database["users"].update_one({"user_id": user["user_id"]}, {"$set": updates})
         user = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
         if target_family_id:
-            await add_user_to_family_if_needed(database, user, target_family_id,
-                                               invite_member_role(invite))
+            await join_household(database, user, target_family_id,
+                                 invite_member_role(invite), previous_family_id=old_family_id)
             await _bring_children_along(database, old_family_id, target_family_id)
 
     if invite:
@@ -7570,7 +7630,8 @@ async def _accept_invite_for_user(database, user: dict, invite: Optional[dict], 
             {"$set": {"family_id": target_family_id, "updated_at": utcnow()}},
         )
         user = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
-        await add_user_to_family_if_needed(database, user, target_family_id, invite_member_role(invite))
+        await join_household(database, user, target_family_id,
+                             invite_member_role(invite), previous_family_id=old_family_id)
         await _bring_children_along(database, old_family_id, target_family_id)
         await log_activity(database, {"family_id": target_family_id,
                                       "user_id": user["user_id"],
@@ -7666,7 +7727,8 @@ async def register_email(payload: EmailRegisterIn):
     if not target_family_id:
         await _seed_new_family(database, user, family_id, email, name)
     else:
-        await add_user_to_family_if_needed(database, user, target_family_id, invite_member_role(invite))
+        await join_household(database, user, target_family_id,
+                             invite_member_role(invite), new_account=True)
 
     if invite:
         await database["family_invites"].update_one(
@@ -8397,6 +8459,15 @@ async def delete_family_member(member_id: str, user=Depends(require_full_member)
         # removing, which does have a row, cannot be. Skip the founder and
         # last-parent guards for them: removing a co-parent still leaves the
         # owner in place.
+        #
+        # That reading is only safe while "no row" can ONLY mean the owner. It
+        # used to mean more: every join moved the account into the household
+        # first and wrote its row second, so a join the second step refused
+        # (the two-parent backstop, an under-13 teen invite) left a stranger in
+        # the household with no row, and that stranger could remove the real
+        # parents. join_household now makes the join all-or-nothing, and
+        # _enforce_parent_limit counts a typed "Parent" invite, so the state
+        # can no longer be produced.
         requester_is_rowless_owner = not remover.get("member_id")
         if not requester_is_rowless_owner:
             if founder and member["member_id"] == founder.get("member_id"):
