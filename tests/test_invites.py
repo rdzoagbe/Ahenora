@@ -392,6 +392,25 @@ class InviterCompletesJoin(LoginJoinsFamily):
         res = asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
         self.assertTrue(res["joined"])
 
+    def test_an_expired_or_revoked_invite_cannot_be_completed(self):
+        # Even if it was seen long ago.
+        from fastapi import HTTPException
+        db = self._db()
+        db["family_invites"].rows[0]["seen_by_user_id"] = "u_wife"
+        db["family_invites"].rows[0]["expires_at"] = server.utcnow() - timedelta(days=1)
+        server.get_db = lambda: db
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
+        self.assertEqual(ctx.exception.status_code, 410)
+        db = self._db()
+        db["family_invites"].rows[0]["seen_by_user_id"] = "u_wife"
+        db["family_invites"].rows[0]["status"] = "revoked"
+        server.get_db = lambda: db
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(db["users"].rows[0]["family_id"], "fam_solo")
+
     def test_following_the_link_is_not_the_invitee_seeing_it(self):
         # The unauthenticated link lookup stamps "opened" for anyone; it must
         # never stamp who saw it, or a parent could unlock it themselves.

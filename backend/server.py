@@ -11591,6 +11591,14 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
         raise HTTPException(status_code=404, detail="Invite not found")
     if invite.get("status") == "accepted":
         raise HTTPException(status_code=409, detail="Invite has already been accepted")
+    # Pending and unexpired, like every other way in. This route checked
+    # neither, so a stale sighting could unlock an invitation long dead
+    # (found in review of the F2 fix).
+    if invite.get("status") != "pending":
+        raise HTTPException(status_code=409, detail="This invite is no longer pending")
+    expires_at = ensure_aware_utc(invite.get("expires_at"))
+    if expires_at and _expired(expires_at):
+        raise HTTPException(status_code=410, detail="Invite has expired")
     email = (invite.get("email") or "").strip().lower()
     if not email:
         raise HTTPException(status_code=400, detail="This invite has no email address")
