@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { reportColdStart } from '../src/perf';
 import { Stack, useGlobalSearchParams, usePathname, useRootNavigationState, useRouter } from 'expo-router';
 import { InviteJoinPrompt } from '../src/components/InviteJoinPrompt';
+import { ConfirmEmailPrompt } from '../src/components/ConfirmEmailPrompt';
 // Side effect: maps Alert.alert onto browser dialogs on web, where the RN
 // implementation is a no-op and every confirm button silently did nothing.
 import '../src/webAlert';
@@ -227,6 +228,9 @@ function RootNavigator() {
           signed up on the invited address and ended up alone because of
           exactly that ordering. It renders nothing without a session. */}
       <InviteJoinPrompt />
+      {/* An address nobody has proven is not yet theirs: until the mailed code
+          is entered the server holds back invitations addressed to it. */}
+      <ConfirmEmailPrompt />
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: theme.colors.bg } }}>
         <Stack.Screen name="index" />
         <Stack.Screen name="oauthredirect" />

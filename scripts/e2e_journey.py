@@ -95,6 +95,12 @@ async def main():
     b = api("POST", "/auth/register",
             {"name": "Keigh Sim", "email": mail_b, "password": "password123"})
     tok_a, tok_b = a["session_token"], b["session_token"]
+    # Sign-up mails a code and holds invitations to that address back until it
+    # is entered. A person reads it from their inbox; the harness backend
+    # serves the same code (scripts/e2e_backend.py keeps what it "sent").
+    for mail, tok in ((mail_a, tok_a), (mail_b, tok_b)):
+        code = api("GET", f"/__e2e/email-code?email={mail}")["code"]
+        api("POST", "/auth/email/confirm", {"code": code}, tok)
     api("POST", "/auth/complete-onboarding", {}, tok_a)
     api("POST", "/auth/complete-onboarding", {}, tok_b)
     # The invitee set up a child in her own family before joining.

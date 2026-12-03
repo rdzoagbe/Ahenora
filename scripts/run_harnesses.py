@@ -159,6 +159,9 @@ HARNESSES = [
     "e2e_webupdate.py",
     "e2e_sharelink.py",
     "e2e_journey.py",
+    # Signing up on an invited address: the app asks for the mailed code, and the
+    # invitation appears only once it is entered.
+    "e2e_confirm_email.py",
 ]
 
 
@@ -166,6 +169,10 @@ HARNESSES = [
 # starts with. Every other harness starts its households on Free, because that
 # is what they test.
 TRIAL_HARNESSES = {"e2e_onboarding.py"}
+# Harnesses that must enter the sign-up code themselves, because what they test
+# depends on the address being unconfirmed until they do (invitations are held
+# back from an unconfirmed address).
+EMAIL_CODE_HARNESSES = {"e2e_journey.py", "e2e_confirm_email.py"}
 
 
 def wait_for(url: str, timeout: float = 60.0, need_ok: bool = False) -> bool:
@@ -234,7 +241,8 @@ def main() -> int:
                 [sys.executable, os.path.join(HERE, "e2e_backend.py"), str(api_port)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 env={**os.environ,
-                     "E2E_NEW_HOUSEHOLD_TRIAL": "1" if harness in TRIAL_HARNESSES else "0"})
+                     "E2E_NEW_HOUSEHOLD_TRIAL": "1" if harness in TRIAL_HARNESSES else "0",
+                     "E2E_REQUIRE_EMAIL_CODE": "1" if harness in EMAIL_CODE_HARNESSES else "0"})
             name = harness.replace("e2e_", "").replace(".py", "")
             if not wait_for(f"http://127.0.0.1:{api_port}/api/health"):
                 print(f"--- {name}: backend never came up")

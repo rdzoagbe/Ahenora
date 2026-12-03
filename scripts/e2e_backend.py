@@ -46,6 +46,33 @@ from datetime import datetime, timezone  # noqa: E402
 server.NEW_FREE_FROM = datetime(2999, 1, 1, tzinfo=timezone.utc)
 server.LEGACY_FREE_UNTIL = datetime(2999, 1, 1, tzinfo=timezone.utc)
 
+# No mail leaves this process, so a harness could never read the sign-up code a
+# new account is sent. This launcher (never production) keeps the last code
+# per address and serves it, so a persona can confirm the way a person would:
+# by reading it from their inbox. The route does not exist in server.py.
+_E2E_CODES: dict = {}
+
+
+async def _keep_code(to_email, name, code):
+    _E2E_CODES[(to_email or "").lower()] = code
+    # Almost every harness is about something other than sign-up, and an
+    # unconfirmed account would have the confirmation card over every screen it
+    # photographs. Those accounts are confirmed on creation; the harnesses that
+    # test the code itself (E2E_REQUIRE_EMAIL_CODE=1) are left to enter it.
+    if os.environ.get("E2E_REQUIRE_EMAIL_CODE") != "1":
+        await server.get_db()["users"].update_one(
+            {"email": (to_email or "").lower()}, {"$set": {"email_verified": True}})
+    return {"sent": True}
+
+
+server.send_email_confirmation_email = _keep_code
+
+
+@server.app.get("/api/__e2e/email-code")
+async def _e2e_email_code(email: str):
+    return {"code": _E2E_CODES.get(email.strip().lower())}
+
+
 if __name__ == "__main__":
     import uvicorn
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8990
