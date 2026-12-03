@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, StyleSheet, Text, TextInput, View } from 'react-native';
 import { MailCheck } from 'lucide-react-native';
 import { useStore } from '../store';
@@ -25,6 +25,19 @@ export function ConfirmEmailPrompt() {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
   const [hidden, setHidden] = useState(false);
+  // An account that predates the sign-up code was never mailed one, and the
+  // card says one is on its way. Send it the first time the card appears in
+  // this session; a new sign-up already has its code (sent by the server when
+  // the account was made), so it is left alone.
+  const autoSent = useRef(false);
+  const needsCode = !!user && user.email_confirmed === false && !user.is_teen;
+  const memberSince = user?.member_since ? Date.parse(user.member_since) : NaN;
+  const predatesTheCode = Number.isFinite(memberSince) && Date.now() - memberSince > 2 * 60 * 60 * 1000;
+  useEffect(() => {
+    if (!needsCode || !predatesTheCode || autoSent.current) return;
+    autoSent.current = true;
+    api.sendEmailCode().catch((e: any) => logger.warn('email code auto-send failed', String(e?.message || e)));
+  }, [needsCode, predatesTheCode]);
 
   if (!user || user.email_confirmed !== false || hidden) return null;
   // A restricted teen account is added by a parent, never by an emailed

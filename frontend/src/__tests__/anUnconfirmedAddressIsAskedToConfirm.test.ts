@@ -25,6 +25,11 @@ describe('confirming the address', () => {
     expect(prompt).toMatch(/user\.is_teen/);
   });
 
+  it('mails a code to an older account that was never sent one, once per session', () => {
+    expect(prompt).toMatch(/predatesTheCode/);
+    expect(prompt).toMatch(/autoSent.current/);
+  });
+
   it('can be put off, and asks again next time the app opens', () => {
     expect(prompt).toMatch(/setHidden\(true\)/);
     expect(prompt).not.toMatch(/AsyncStorage|localStorage/);
