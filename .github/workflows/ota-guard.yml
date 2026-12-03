@@ -135,8 +135,15 @@ jobs:
           # `|| true` throughout: a network blip must not read as an outage.
           # An empty file is unparseable, which the guard treats as "say so and
           # change nothing" rather than as a verdict.
+          #
+          # Keep stderr. It used to go to /dev/null, and on 2026-12-02 the guard
+          # alarmed with "could not read the production update list" and no way
+          # to tell whether that was eas-cli, the token or the network — the one
+          # sentence that would have said so had been thrown away. npx also
+          # announces the eas-cli version it installed on stderr, which matters
+          # because every call here is `@latest`.
           npx eas-cli@latest update:list --branch production --limit 5 --json \
-            --non-interactive > list.json 2>/dev/null || true
+            --non-interactive > list.json 2> list.err || true
 
           GROUP=$(python3 ../scripts/ota_guard.py --list-json list.json --group-only)
           echo "group=$GROUP" >> "$GITHUB_OUTPUT"
@@ -204,6 +211,14 @@ jobs:
               print(f"Update group: `{v['group']}`\n")
           for r in v["reasons"]:
               print(f"* {r}")
+          if not v.get("group"):
+              print("\nThe update list could not be read, so there was nothing to "
+                    "look at. What eas-cli said on stderr:\n")
+              try:
+                  err = open("list.err").read().strip()[-1500:]
+              except Exception:
+                  err = ""
+              print(f"```\n{err or '(nothing)'}\n```")
           if v["action"] == "blind":
               print("\nThe stale-rollout check still ran. To give the guard eyes, "
                     "teach scripts/ota_guard.py the payload shape shown above. "
