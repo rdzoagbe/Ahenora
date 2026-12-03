@@ -9768,6 +9768,7 @@ async def stranded_invites(user=Depends(require_user)):
 async def invites_for_me(
     redeem: Optional[str] = None,
     x_redeem: Optional[str] = Header(None, alias="X-Redeem"),
+    x_seen: Optional[str] = Header(None, alias="X-Seen"),
     user=Depends(require_user),
 ):
     """Pending invites addressed to the signed-in user's own email.
@@ -9795,6 +9796,7 @@ async def invites_for_me(
     if not email:
         return []
 
+    seen_token = x_seen if isinstance(x_seen, str) and x_seen else None
     rows = []
     cursor = database["family_invites"].find(
         {"email": email, "status": "pending"},
@@ -9808,6 +9810,13 @@ async def invites_for_me(
             continue
         # Seen in the app counts as opened: the join card is the invitation.
         await _mark_invite_opened(database, item)
+        # Listing is NOT seeing: the app shows only the first invitation of
+        # this list. A sighting is recorded for ONE invitation, either when
+        # it is fetched for display (family_invite_lookup) or, for a device
+        # that blocks that URL, when the app names the invitation it actually
+        # showed in the X-Seen header of this same unblocked request.
+        if seen_token and item.get("token") == seen_token:
+            await _mark_invite_seen_by(database, item, user.get("user_id"))
         inviter = await database["users"].find_one(
             {"user_id": item.get("created_by_user_id")},
             {"_id": 0},
@@ -11586,6 +11595,14 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
         raise HTTPException(status_code=404, detail="Invite not found")
     if invite.get("status") == "accepted":
         raise HTTPException(status_code=409, detail="Invite has already been accepted")
+    # Pending and unexpired, like every other way in. This route checked
+    # neither, so a stale sighting could unlock an invitation long dead
+    # (found in review of the F2 fix).
+    if invite.get("status") != "pending":
+        raise HTTPException(status_code=409, detail="This invite is no longer pending")
+    expires_at = ensure_aware_utc(invite.get("expires_at"))
+    if expires_at and _expired(expires_at):
+        raise HTTPException(status_code=410, detail="Invite has expired")
     email = (invite.get("email") or "").strip().lower()
     if not email:
         raise HTTPException(status_code=400, detail="This invite has no email address")
@@ -11597,6 +11614,21 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
         )
     if invitee.get("family_id") == user["family_id"]:
         raise HTTPException(status_code=409, detail="They are already in your household")
+    # The invited person has to have seen the invitation in their OWN app.
+    #
+    # Without this, any parent could name any registered email and pull that
+    # account into their household (as a teen or a helper if they chose, and
+    # with the account's children) without the person ever knowing: a
+    # forced join, found by the security scan of 2026-12-01 (F2). This button
+    # exists for an invitee whose phone can READ the invitation but cannot
+    # deliver the acceptance, and reading is exactly what records this, so
+    # that family keeps its way through and nobody else gets one.
+    if invite.get("seen_by_user_id") != invitee.get("user_id"):
+        raise HTTPException(
+            status_code=409,
+            detail="They have not seen the invitation in their app yet. "
+                   "Ask them to open Ahenora, then try again.",
+        )
     fresh, joined = await _accept_invite_for_user(
         database, invitee, invite, user["family_id"]
     )
@@ -11616,7 +11648,7 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
 
 
 @app.get("/api/family/invite/{token}")
-async def family_invite_lookup(token: str):
+async def family_invite_lookup(token: str, authorization: str = Header(default="")):
     database = get_db()
     invite = await database["family_invites"].find_one({"token": token}, {"_id": 0})
     if not invite:
@@ -11641,6 +11673,7 @@ async def family_invite_lookup(token: str):
                 "expires_at": None, "handover": None, "household": None}
 
     await _mark_invite_opened(database, invite)
+    await _note_invite_seen_by_session(database, invite, authorization)
 
     # What is waiting on the other side of the link. An invitation that shows
     # only who sent it asks somebody to sign up for an unknown; showing the
@@ -11704,6 +11737,42 @@ async def _mark_invite_opened(database, invite: dict) -> None:
         {"invite_id": invite["invite_id"], "opened_at": None},
         {"$set": {"opened_at": now}})
     invite["opened_at"] = now
+
+
+async def _note_invite_seen_by_session(database, invite: dict, authorization) -> None:
+    """Stamp "seen" when the invited person's own signed-in app fetches this
+    invitation to show it. A link opened with no session, or by an account
+    whose email is not the invited address, never stamps anything. Read-only
+    session check: it neither renews the session nor counts as activity."""
+    if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
+        return
+    token = authorization.replace("Bearer ", "", 1).strip()
+    session = await database["user_sessions"].find_one(
+        {"token_hash": sha256(token), "expires_at": {"$gt": utcnow()}}, {"_id": 0})
+    if not session or session.get("kind") == "child":
+        return
+    user = await database["users"].find_one({"user_id": session["user_id"]}, {"_id": 0})
+    if not user or user.get("is_teen"):
+        return
+    invited = (invite.get("email") or "").strip().lower()
+    if not invited or (user.get("email") or "").strip().lower() != invited:
+        return
+    await _mark_invite_seen_by(database, invite, user.get("user_id"))
+
+
+async def _mark_invite_seen_by(database, invite: dict, user_id: Optional[str]) -> None:
+    """Remember that THIS signed-in account was shown the invitation.
+
+    Written only from the authenticated "invites for me" read, where the
+    caller is the account that owns the invited address. A link followed by
+    a stranger never writes it.
+    """
+    if not invite or not user_id or invite.get("seen_by_user_id") == user_id:
+        return
+    await database["family_invites"].update_one(
+        {"invite_id": invite["invite_id"]},
+        {"$set": {"seen_by_user_id": user_id, "seen_at": utcnow()}})
+    invite["seen_by_user_id"] = user_id
 
 
 class InviteAcceptIn(BaseModel):
