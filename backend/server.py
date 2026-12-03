@@ -9768,6 +9768,7 @@ async def stranded_invites(user=Depends(require_user)):
 async def invites_for_me(
     redeem: Optional[str] = None,
     x_redeem: Optional[str] = Header(None, alias="X-Redeem"),
+    x_seen: Optional[str] = Header(None, alias="X-Seen"),
     user=Depends(require_user),
 ):
     """Pending invites addressed to the signed-in user's own email.
@@ -9795,6 +9796,7 @@ async def invites_for_me(
     if not email:
         return []
 
+    seen_token = x_seen if isinstance(x_seen, str) and x_seen else None
     rows = []
     cursor = database["family_invites"].find(
         {"email": email, "status": "pending"},
@@ -9808,9 +9810,13 @@ async def invites_for_me(
             continue
         # Seen in the app counts as opened: the join card is the invitation.
         await _mark_invite_opened(database, item)
-        # NOT stamped as seen here: the app shows only the first invitation
-        # of this list, so "seen" is recorded when one specific invitation is
-        # fetched for display (see family_invite_lookup).
+        # Listing is NOT seeing: the app shows only the first invitation of
+        # this list. A sighting is recorded for ONE invitation, either when
+        # it is fetched for display (family_invite_lookup) or, for a device
+        # that blocks that URL, when the app names the invitation it actually
+        # showed in the X-Seen header of this same unblocked request.
+        if seen_token and item.get("token") == seen_token:
+            await _mark_invite_seen_by(database, item, user.get("user_id"))
         inviter = await database["users"].find_one(
             {"user_id": item.get("created_by_user_id")},
             {"_id": 0},

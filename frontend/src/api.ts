@@ -2568,9 +2568,12 @@ export const api = {
   // Deliberately bland URL: one family device blocks every path containing
   // "invite" or "membership" (keyword filter lists) — discovery and
   // acceptance both live at a name no list targets.
-  invitesForMe: () =>
+  // `seenToken` names the ONE invitation the card actually showed (header, like
+  // the redeem path, so the URL stays the one that device lets through).
+  invitesForMe: (seenToken?: string) =>
     request<{ token: string; inviter_name: string; relationship?: string | null }[]>(
       '/family/updates',
+      seenToken ? { headers: { 'X-Seen': seenToken } } : {},
     ),
   // Deliberately bland path: ad-block filter lists kill URLs containing
   // words like "accept" ("Load failed" on the invitee's iPhone on both

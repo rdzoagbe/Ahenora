@@ -51,6 +51,10 @@ export function InviteJoinPrompt() {
           setInviterName(first.inviter_name);
           setRelationship(first.relationship || '');
           setToken(first.token);
+          // Tell the server this one invitation was shown, over the same
+          // URL that just worked (the detail lookup below can be blocked on
+          // some devices). Best effort: it only unlocks "Add now".
+          api.invitesForMe(first.token).catch(() => undefined);
           // invitesForMe answers who and what role, not what is waiting. One
           // more lookup so this card reads the same whichever route found the
           // invitation — and it is best effort, because failing it would turn

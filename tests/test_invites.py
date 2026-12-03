@@ -393,6 +393,26 @@ class InviterCompletesJoin(LoginJoinsFamily):
         asyncio.run(server.invites_for_me(user=wife))
         self.assertNotIn("seen_by_user_id", db["family_invites"].rows[0])
 
+    def test_naming_the_shown_invitation_over_the_updates_url_marks_only_that_one(self):
+        # A device that blocks the invitation-lookup URL still acknowledges
+        # the card it showed, via X-Seen on the unblocked list request.
+        db = self._db()
+        db["family_invites"].rows.append(
+            {"invite_id": "inv2", "family_id": "fam_other", "token": "tok2",
+             "status": "pending", "email": "wife@x.com",
+             "created_by_user_id": "u_roland",
+             "expires_at": server.utcnow() + timedelta(days=5)})
+        server.get_db = lambda: db
+        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+                "family_id": "fam_solo"}
+        asyncio.run(server.invites_for_me(x_seen="tok1", user=wife))
+        by_id = {r["invite_id"]: r for r in db["family_invites"].rows}
+        self.assertEqual(by_id["inv1"]["seen_by_user_id"], "u_wife")
+        self.assertNotIn("seen_by_user_id", by_id["inv2"])
+        # A token that is not one of this account's own invitations is ignored.
+        asyncio.run(server.invites_for_me(x_seen="tok-unknown", user=wife))
+        self.assertNotIn("seen_by_user_id", by_id["inv2"])
+
     def test_the_invitees_own_app_showing_it_is_what_unlocks_it(self):
         db = self._db()
         server.get_db = lambda: db
