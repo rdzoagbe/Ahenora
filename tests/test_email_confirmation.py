@@ -373,6 +373,45 @@ class EmailConfirmation(unittest.TestCase):
         self.assertEqual(self.session_count(uid), 0)
         self.assertNotIn("password_hash", self.user(uid))
 
+    def test_a_password_change_already_under_way_cannot_put_the_password_back(self):
+        squat = self.register("victim@x.com")
+        uid = squat["user"]["user_id"]
+        squatter_row = self.user(uid)
+        real = server.run_in_threadpool
+
+        async def claim_while_hashing(func, *args, **kwargs):
+            # The squatter's change-password request has proven the old
+            # password and is hashing the new one when the owner arrives.
+            if func is server.hash_password:
+                row = await self.db["users"].find_one({"user_id": uid}, {"_id": 0})
+                await server.claim_account_for_provider(self.db, row, {"google_sub": "g-owner"})
+            return await real(func, *args, **kwargs)
+        server.run_in_threadpool = claim_while_hashing
+        try:
+            with self.assertRaises(HTTPException) as ctx:
+                run(server.change_password(
+                    server.ChangePasswordIn(current_password="squatter-pass-1",
+                                            new_password="attacker-chosen-9"),
+                    user=squatter_row, authorization="Bearer whatever"))
+        finally:
+            server.run_in_threadpool = real
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertNotIn("password_hash", self.user(uid))
+        with self.assertRaises(HTTPException):
+            run(server.login_email(server.EmailLoginIn(
+                email="victim@x.com", password="attacker-chosen-9")))
+
+    def test_an_ordinary_password_change_still_works(self):
+        out = self.register("victim@x.com")
+        uid = out["user"]["user_id"]
+        run(server.change_password(
+            server.ChangePasswordIn(current_password="squatter-pass-1",
+                                    new_password="a-better-pass-2"),
+            user=self.user(uid), authorization="Bearer whatever"))
+        res = run(server.login_email(server.EmailLoginIn(
+            email="victim@x.com", password="a-better-pass-2")))
+        self.assertEqual(res["user"]["user_id"], uid)
+
     def test_a_normal_login_is_unaffected_by_the_recheck(self):
         out = self.register("victim@x.com")
         res = run(server.login_email(server.EmailLoginIn(

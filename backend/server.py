@@ -8042,9 +8042,19 @@ async def change_password(payload: ChangePasswordIn, user=Depends(require_user),
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
     if await run_in_threadpool(verify_password, new_password, stored):
         raise HTTPException(status_code=400, detail="New password must be different from the current one")
-    await database["users"].update_one(
-        {"user_id": user["user_id"]},
-        {"$set": {"password_hash": await run_in_threadpool(hash_password, new_password), "updated_at": utcnow()}})
+    new_hash = await run_in_threadpool(hash_password, new_password)
+    # The write only lands if the credential is still the one just proven. Both
+    # checks above awaited a thread, and in that gap the real owner may have
+    # claimed this address through Google or Apple, which wipes the password: an
+    # unconditional write here would put the squatter's password straight back
+    # on the account the owner just took.
+    changed = await database["users"].update_one(
+        {"user_id": user["user_id"], "password_hash": stored},
+        {"$set": {"password_hash": new_hash, "updated_at": utcnow()}})
+    if not getattr(changed, "matched_count", 1):
+        raise HTTPException(
+            status_code=409,
+            detail="This account's sign-in changed while you were updating it. Please sign in again.")
 
     # Changing your password is how a person locks out a device they no longer
     # control — a sold laptop, an ex-partner's tablet. Only the forgotten-password
