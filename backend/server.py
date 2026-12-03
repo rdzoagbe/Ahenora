@@ -3153,7 +3153,10 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
     if is_teen_role:
         sub = await build_subscription(family_id)
         max_young = sub["limits"].get("max_children", 2)
-        if await count_young_people(database, family_id) >= max_young:
+        # The profiles this teen replaces are still stored (they are deleted
+        # only once the join is certain), but replacing a child with a teen
+        # adds nobody to the household: do not count them against the cap.
+        if await count_young_people(database, family_id) - len(retired_child_ids) >= max_young:
             raise HTTPException(
                 status_code=402,
                 detail={"error": "plan_limit", "feature": "max_children",

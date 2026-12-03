@@ -197,6 +197,40 @@ class AFailedJoinLeavesNoTrace(unittest.TestCase):
         self.assertIn("m_kid", ids)
         self.assertEqual(self._outsider()["family_id"], "fam_out")
 
+    def _teen_join_at_the_cap(self, with_matching_child):
+        if with_matching_child:
+            run(self.db["family_members"].insert_one({
+                "member_id": "m_kid", "family_id": "fam_full", "name": "Outsider",
+                "role": "Child", "age": 14, "created_at": server.utcnow()}))
+        invite = self._invite(is_teen=True, relationship=None)
+        real_count, real_sub = server.count_young_people, server.build_subscription
+
+        async def two(database, family_id):
+            return 2
+
+        async def limit_two(family_id):
+            return {"limits": {"max_children": 2}}
+        server.count_young_people, server.build_subscription = two, limit_two
+        try:
+            return run(server._accept_invite_for_user(
+                self.db, self._outsider(), invite, "fam_full"))
+        finally:
+            server.count_young_people, server.build_subscription = real_count, real_sub
+
+    def test_replacing_a_child_with_a_teen_is_allowed_at_the_young_people_cap(self):
+        # Two young people counted, limit two: swapping one child for the teen
+        # adds nobody, so it must be accepted.
+        user, joined = self._teen_join_at_the_cap(with_matching_child=True)
+        self.assertTrue(joined)
+        ids = [m["member_id"] for m in self.db["family_members"].rows
+               if m["family_id"] == "fam_full"]
+        self.assertNotIn("m_kid", ids)
+
+    def test_a_teen_who_replaces_nobody_is_still_refused_at_the_cap(self):
+        with self.assertRaises(HTTPException) as ctx:
+            self._teen_join_at_the_cap(with_matching_child=False)
+        self.assertEqual(ctx.exception.status_code, 402)
+
     def test_a_successful_teen_join_still_retires_the_matching_child(self):
         run(self.db["family_members"].insert_one({
             "member_id": "m_kid", "family_id": "fam_full", "name": "Outsider",
