@@ -126,7 +126,7 @@ class LoginJoinsFamily(unittest.TestCase):
         pw = server.hash_password("password123")
         return FakeDB(
             users=FakeColl([
-                {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+                {"user_id": "u_wife", "email": "wife@x.com", "email_verified": True, "name": "Ama",
                  "password_hash": pw, "family_id": "fam_solo", "language": "fr"},
                 {"user_id": "u_roland", "email": "r@x.com", "name": "Roland",
                  "family_id": "fam_main", "language": "fr"},
@@ -180,7 +180,7 @@ class SignedInAccept(LoginJoinsFamily):
 
     def _accept(self, db, token="tok1"):
         server.get_db = lambda: db
-        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+        wife = {"user_id": "u_wife", "email": "wife@x.com", "email_verified": True, "name": "Ama",
                 "family_id": "fam_solo", "language": "fr"}
         return asyncio.run(server.family_invite_accept(
             server.InviteAcceptIn(token=token), user=wife,
@@ -201,7 +201,7 @@ class SignedInAccept(LoginJoinsFamily):
         # invite, which by construction passes the device's blockers.
         db = self._db()
         server.get_db = lambda: db
-        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+        wife = {"user_id": "u_wife", "email": "wife@x.com", "email_verified": True, "name": "Ama",
                 "family_id": "fam_solo", "language": "fr"}
         res = asyncio.run(server.invites_for_me(redeem="tok1", user=wife))
         self.assertTrue(res["joined"])
@@ -212,7 +212,7 @@ class SignedInAccept(LoginJoinsFamily):
         # (no header) and accept (X-Confirm header).
         db = self._db()
         server.get_db = lambda: db
-        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+        wife = {"user_id": "u_wife", "email": "wife@x.com", "email_verified": True, "name": "Ama",
                 "family_id": "fam_solo", "language": "fr"}
         rows = asyncio.run(server.family_updates(user=dict(wife)))
         self.assertEqual([r["token"] for r in rows], ["tok1"])
@@ -223,7 +223,7 @@ class SignedInAccept(LoginJoinsFamily):
     def test_redeem_via_header_when_blockers_match_query_strings(self):
         db = self._db()
         server.get_db = lambda: db
-        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+        wife = {"user_id": "u_wife", "email": "wife@x.com", "email_verified": True, "name": "Ama",
                 "family_id": "fam_solo", "language": "fr"}
         res = asyncio.run(server.invites_for_me(x_redeem="tok1", user=wife))
         self.assertTrue(res["joined"])
@@ -233,7 +233,7 @@ class SignedInAccept(LoginJoinsFamily):
         # The blocklist-proof route must be the same accept in every way.
         db = self._db()
         server.get_db = lambda: db
-        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+        wife = {"user_id": "u_wife", "email": "wife@x.com", "email_verified": True, "name": "Ama",
                 "family_id": "fam_solo", "language": "fr"}
         res = asyncio.run(server.family_membership_get(token="tok1", user=wife))
         self.assertTrue(res["joined"])
@@ -244,7 +244,7 @@ class SignedInAccept(LoginJoinsFamily):
         # GET twin must produce the identical result.
         db = self._db()
         server.get_db = lambda: db
-        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+        wife = {"user_id": "u_wife", "email": "wife@x.com", "email_verified": True, "name": "Ama",
                 "family_id": "fam_solo", "language": "fr"}
         res = asyncio.run(server.family_invite_accept_get(token="tok1", user=wife))
         self.assertTrue(res["joined"])
@@ -388,7 +388,7 @@ class InviterCompletesJoin(LoginJoinsFamily):
         # stamp any of them.
         db = self._db()
         server.get_db = lambda: db
-        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+        wife = {"user_id": "u_wife", "email": "wife@x.com", "email_verified": True, "name": "Ama",
                 "family_id": "fam_solo"}
         asyncio.run(server.invites_for_me(user=wife))
         self.assertNotIn("seen_by_user_id", db["family_invites"].rows[0])
@@ -403,7 +403,7 @@ class InviterCompletesJoin(LoginJoinsFamily):
              "created_by_user_id": "u_roland",
              "expires_at": server.utcnow() + timedelta(days=5)})
         server.get_db = lambda: db
-        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+        wife = {"user_id": "u_wife", "email": "wife@x.com", "email_verified": True, "name": "Ama",
                 "family_id": "fam_solo"}
         asyncio.run(server.invites_for_me(x_seen="tok1", user=wife))
         by_id = {r["invite_id"]: r for r in db["family_invites"].rows}
@@ -523,7 +523,7 @@ class InvitesForMe(unittest.TestCase):
         _get_db = server.get_db
         server.get_db = lambda: db
         try:
-            wife = {"user_id": "u_wife", "email": "wife@x.com",
+            wife = {"user_id": "u_wife", "email": "wife@x.com", "email_verified": True,
                     "family_id": "fam_solo"}
             rows = asyncio.run(server.invites_for_me(user=wife))
         finally:
@@ -554,7 +554,7 @@ class InvitedUserGetsPush(unittest.TestCase):
 
         db = FakeDB(
             users=FakeColl([
-                {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+                {"user_id": "u_wife", "email": "wife@x.com", "email_verified": True, "name": "Ama",
                  "family_id": "fam_solo", "language": "fr"},
             ]),
             family_invites=FakeColl(),

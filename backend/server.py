@@ -400,6 +400,9 @@ AUTH_FAIL_WINDOW = int(os.environ.get("AUTH_FAIL_WINDOW", "900"))  # 15 minutes
 # tried a handful of times at most, and is rate-limited per email.
 PASSWORD_RESET_TTL_MINUTES = int(os.environ.get("PASSWORD_RESET_TTL_MINUTES", "15"))
 PASSWORD_RESET_MAX_ATTEMPTS = int(os.environ.get("PASSWORD_RESET_MAX_ATTEMPTS", "5"))
+# The code that proves an email-and-password sign-up owns the inbox it typed.
+EMAIL_CONFIRM_TTL_MINUTES = 30
+EMAIL_CONFIRM_MAX_ATTEMPTS = 5
 
 
 def _auth_locked(identity: str) -> bool:
@@ -2012,6 +2015,10 @@ def public_user(user: dict) -> dict:
         # screen asks for the password when there is one, a typed confirmation
         # when there is not.
         "has_password": bool(user.get("password_hash")),
+        # Whether the address on the account is proven to be theirs. Until it
+        # is, the app asks for the emailed code and invitations addressed to
+        # this email are held back.
+        "email_confirmed": email_confirmed(user),
         # A restricted 13-17 account — the frontend routes these straight to the
         # teen view instead of the full app.
         "is_teen": bool(user.get("is_teen")),
@@ -6606,6 +6613,118 @@ async def send_password_reset_email(to_email: str, name: str, code: str) -> dict
         return {"sent": False}
 
 
+def email_confirmed(user: dict) -> bool:
+    """Has this account shown it owns the address on it?
+
+    A security scan (2026-12) found that nothing ever checked: anyone could
+    sign up with someone else's address, then be shown that person's pending
+    invitations (and accept them), or sit on the address with a password so
+    that the real owner's later Google sign-in landed in an account the
+    squatter still controlled. Confirmed means one of:
+      * the sign-up code from the inbox was entered,
+      * Google or Apple vouched for the address (recorded at sign-in), or
+      * a password reset code mailed to the address was entered.
+    An account made through Google or Apple before this flag existed has no
+    field at all and a provider id, which is the same proof.
+    """
+    flag = user.get("email_verified")
+    if flag is True:
+        return True
+    return flag is None and bool(user.get("google_sub") or user.get("apple_sub"))
+
+
+async def send_email_confirmation_email(to_email: str, name: str, code: str) -> dict:
+    """The one-time code that proves a new account owns its address."""
+    if not RESEND_API_KEY or not INVITE_FROM_EMAIL or not to_email:
+        return {"sent": False}
+    safe_app = html.escape(APP_NAME)
+    safe_name = html.escape(name or "there")
+    safe_code = html.escape(code)
+    minutes = EMAIL_CONFIRM_TTL_MINUTES
+    subject = f"Your {APP_NAME} confirmation code"
+    text = (
+        f"Hi {name or 'there'},\n\n"
+        f"Your {APP_NAME} confirmation code is: {code}\n\n"
+        f"Enter it in the app to confirm this email address. It expires in {minutes} minutes.\n\n"
+        "If you did not create an account, you can ignore this email.\n"
+    )
+    html_body = f"""
+<div style="font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;background:#f4f5f2;padding:24px;">
+  <div style="max-width:520px;margin:0 auto;background:#fff;border:1px solid #e6e1da;border-radius:16px;padding:28px;">
+    <p style="color:#202323;font-size:16px;line-height:1.55;margin:0 0 14px;">Hi {safe_name},</p>
+    <p style="color:#202323;font-size:16px;line-height:1.55;margin:0 0 12px;">
+      Here is your <strong>{safe_app}</strong> confirmation code:
+    </p>
+    <p style="font-size:34px;font-weight:700;letter-spacing:8px;color:#202323;text-align:center;
+              background:#f4f5f2;border-radius:12px;padding:16px 0;margin:0 0 16px;">{safe_code}</p>
+    <p style="color:#202323;font-size:15px;line-height:1.55;margin:0 0 16px;">
+      Enter it in the app to confirm this email address. It expires in {minutes} minutes.
+    </p>
+    <p style="color:#747b7c;font-size:13px;line-height:1.5;margin:18px 0 0;">
+      If you did not create an account, you can ignore this email.
+    </p>
+  </div>
+</div>""".strip()
+    try:
+        return await _resend_send({"from": sender_as_app(INVITE_FROM_EMAIL), "to": [to_email],
+                                   "subject": subject, "text": text, "html": html_body})
+    except Exception as exc:  # noqa: BLE001 — a failed send must not break sign-up
+        log.warning("email-confirmation email skipped: %s", exc)
+        return {"sent": False}
+
+
+async def _drop_account_credentials(database, user_id: str) -> None:
+    """Everything that lets a device act as this account or hear from it:
+    sessions, pending reset codes, and the push routes (phone and browser) a
+    previous holder registered. Left alive, a squatter keeps receiving the
+    household's notifications after the owner has taken the account back."""
+    for collection in ("user_sessions", "password_resets",
+                       "notification_tokens", "web_push_subscriptions"):
+        await database[collection].delete_many({"user_id": user_id})
+
+
+async def claim_account_for_provider(database, existing: dict, provider_fields: dict) -> dict:
+    """A Google/Apple sign-in whose verified address matches an existing row.
+
+    If that row never proved it owns the address, whoever made it may be
+    someone other than the inbox's owner (pre-hijacking: sign up with a
+    stranger's address, wait for them to arrive via Google). The provider has
+    just shown the person at the keyboard IS the owner, so the row's password
+    and every session it opened are removed: they belong to whoever squatted
+    it. A row that had been confirmed keeps both.
+    """
+    sets = {**provider_fields, "email_verified": True, "updated_at": utcnow()}
+    unsets = {"email_code_hash": "", "email_code_expires_at": "", "email_code_attempts": ""}
+    squatted = bool(existing.get("password_hash")) and not email_confirmed(existing)
+    if squatted:
+        unsets["password_hash"] = ""
+    # The password goes FIRST: with sessions deleted before it, the squatter
+    # could log in once more in between and keep the new session.
+    await database["users"].update_one({"user_id": existing["user_id"]},
+                                       {"$set": sets, "$unset": unsets})
+    if squatted:
+        await _drop_account_credentials(database, existing["user_id"])
+        log.info("unconfirmed password account claimed by provider sign-in: %s", existing["user_id"])
+    claimed = {k: v for k, v in existing.items() if k not in unsets}
+    claimed.update(sets)
+    return claimed
+
+
+async def start_email_confirmation(database, user: dict) -> dict:
+    """Mint a fresh code for this account, keep only its hash, and mail it."""
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    await database["users"].update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {
+            "email_code_hash": sha256(code),
+            "email_code_expires_at": utcnow() + timedelta(minutes=EMAIL_CONFIRM_TTL_MINUTES),
+            "email_code_attempts": 0,
+        }})
+    result = await send_email_confirmation_email(user.get("email") or "", user.get("name") or "there", code)
+    await record_email_failure("email_confirmation", result)
+    return result
+
+
 # Every collection whose rows belong to a household. Purged by family_id when
 # the last account-holder leaves. Listed exhaustively on purpose: a forgotten
 # collection is orphaned personal data, which is the one thing account deletion
@@ -7232,6 +7351,10 @@ async def exchange_session(payload: SessionIn):
         target_family_id = invite["family_id"]
 
     user = await database["users"].find_one({"google_sub": google_sub}, {"_id": 0})
+    if (user and email_verified and email and user.get("email_verified") is not True
+            and (user.get("email") or "").strip().lower() == email):
+        # The provider vouched for this very address just now.
+        user = await claim_account_for_provider(database, user, {})
 
     if not user and email and email_verified:
         # Never mint a second row for an inbox that already has an account (an
@@ -7243,13 +7366,9 @@ async def exchange_session(payload: SessionIn):
         existing = await database["users"].find_one(
             {"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}, {"_id": 0})
         if existing:
-            await database["users"].update_one(
-                {"user_id": existing["user_id"]},
-                {"$set": {"google_sub": google_sub, "email": email,
-                          "picture": existing.get("picture") or picture,
-                          "updated_at": utcnow()}})
-            user = {**existing, "google_sub": google_sub, "email": email,
-                    "picture": existing.get("picture") or picture}
+            user = await claim_account_for_provider(database, existing, {
+                "google_sub": google_sub, "email": email,
+                "picture": existing.get("picture") or picture})
 
     if not user:
         family_id = target_family_id or new_id("family")
@@ -7431,6 +7550,10 @@ async def exchange_apple_session(payload: AppleSessionIn):
         target_family_id = invite["family_id"]
 
     user = await database["users"].find_one({"apple_sub": apple_sub}, {"_id": 0})
+    if (user and email_verified and email and user.get("email_verified") is not True
+            and (user.get("email") or "").strip().lower() == email):
+        # The provider vouched for this very address just now.
+        user = await claim_account_for_provider(database, user, {})
 
     if not user and email and email_verified:
         # Same rule as Google: never mint a second row for an inbox that already
@@ -7438,10 +7561,7 @@ async def exchange_apple_session(payload: AppleSessionIn):
         # who later taps "Sign in with Apple" lands in their own household.
         existing = await database["users"].find_one({"email": email}, {"_id": 0})
         if existing:
-            await database["users"].update_one(
-                {"user_id": existing["user_id"]},
-                {"$set": {"apple_sub": apple_sub, "updated_at": utcnow()}})
-            user = {**existing, "apple_sub": apple_sub}
+            user = await claim_account_for_provider(database, existing, {"apple_sub": apple_sub})
 
     if not user:
         family_id = target_family_id or new_id("family")
@@ -7449,6 +7569,7 @@ async def exchange_apple_session(payload: AppleSessionIn):
             "user_id": new_id("user"),
             "apple_sub": apple_sub,
             "email": email,
+            "email_verified": email_verified,
             "name": name,
             "picture": None,
             "family_id": family_id,
@@ -7710,9 +7831,14 @@ async def register_email(payload: EmailRegisterIn):
     invite, target_family_id = await _resolve_invite(database, payload.invite_token, email)
 
     family_id = target_family_id or new_id("family")
+    # Always unconfirmed until the emailed code is entered. Arriving with an
+    # invitation link addressed to this email proves nothing: whoever creates
+    # an invitation is handed its link, so an attacker could invite a victim's
+    # address themselves and register with it (found in review).
     user = {
         "user_id": new_id("user"),
         "email": email,
+        "email_verified": False,
         "name": name,
         "picture": None,
         "password_hash": await run_in_threadpool(hash_password, password),
@@ -7743,8 +7869,63 @@ async def register_email(payload: EmailRegisterIn):
         )
         await notify_invite_accepted(database, invite, name or email)
 
+    await start_email_confirmation(database, user)
+
     raw_session = await _issue_session(database, user["user_id"])
     return {"user": public_user(user), "session_token": raw_session}
+
+
+class ConfirmEmailIn(BaseModel):
+    code: Optional[str] = None
+
+
+@app.post("/api/auth/email/send-code")
+async def send_email_confirmation_code(user=Depends(require_user), database=Depends(get_db)):
+    """Mail (or re-mail) the confirmation code to the signed-in account."""
+    if email_confirmed(user):
+        return {"ok": True, "already_confirmed": True}
+    identity = f"email-code-send:{user['user_id']}"
+    if _auth_locked(identity):
+        raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
+    _auth_record_fail(identity)
+    result = await start_email_confirmation(database, user)
+    # `sent` is what actually happened (a provider rejection or timeout is
+    # not "mail is not configured"), so the app never promises a code that
+    # was not sent.
+    return {"ok": True, "sent": bool(isinstance(result, dict) and result.get("sent")),
+            "email_configured": bool(RESEND_API_KEY and INVITE_FROM_EMAIL)}
+
+
+@app.post("/api/auth/email/confirm")
+async def confirm_email_code(payload: ConfirmEmailIn, user=Depends(require_user),
+                             database=Depends(get_db)):
+    """Check the emailed code; a right one marks the address as theirs."""
+    if email_confirmed(user):
+        return {"ok": True, "user": public_user(user)}
+    identity = f"email-code-verify:{user['user_id']}"
+    if _auth_locked(identity):
+        raise HTTPException(status_code=429, detail="Too many attempts. Please try again later.")
+    code = (payload.code or "").strip()
+    row = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0}) or {}
+    expires = _coerce_dt(row.get("email_code_expires_at"))
+    bad = "That code is incorrect or has expired. Ask for a new one."
+    if not row.get("email_code_hash") or not code or expires is None or expires < utcnow():
+        _auth_record_fail(identity)
+        raise HTTPException(status_code=400, detail=bad)
+    if int(row.get("email_code_attempts", 0)) >= EMAIL_CONFIRM_MAX_ATTEMPTS:
+        raise HTTPException(status_code=400, detail=bad)
+    if not secrets.compare_digest(row["email_code_hash"], sha256(code)):
+        await database["users"].update_one(
+            {"user_id": user["user_id"]}, {"$inc": {"email_code_attempts": 1}})
+        _auth_record_fail(identity)
+        raise HTTPException(status_code=400, detail=bad)
+    await database["users"].update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {"email_verified": True, "updated_at": utcnow()},
+         "$unset": {"email_code_hash": "", "email_code_expires_at": "", "email_code_attempts": ""}})
+    _auth_clear(identity)
+    fresh = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
+    return {"ok": True, "user": public_user(fresh or user)}
 
 
 @app.post("/api/auth/login")
@@ -7797,9 +7978,22 @@ async def login_email(payload: EmailLoginIn):
     # clicking an invite link could never join the inviting family.
     # Same semantics as Google sign-in and registration now.
     invite, target_family_id = await _resolve_invite(database, payload.invite_token, email)
+    verified_hash = user.get("password_hash")
     user, _ = await _accept_invite_for_user(database, user, invite, target_family_id)
 
     raw_session = await _issue_session(database, user["user_id"])
+    # The password was checked a moment ago, and the account may have changed
+    # hands since: a provider sign-in by the real owner removes an unconfirmed
+    # account's password and then its sessions. A login that was already past
+    # the password check when that ran would otherwise keep the session it is
+    # about to be given. Look again now that the session exists, and take it
+    # back if the password it was issued against is gone.
+    current = await database["users"].find_one(
+        {"user_id": user["user_id"]}, {"_id": 0, "password_hash": 1})
+    if not current or current.get("password_hash") != verified_hash:
+        await database["user_sessions"].delete_many({"token_hash": sha256(raw_session)})
+        _auth_record_fail(identity)
+        raise HTTPException(status_code=401, detail="Incorrect email or password")
     return {"user": public_user(user), "session_token": raw_session}
 
 
@@ -7848,9 +8042,19 @@ async def change_password(payload: ChangePasswordIn, user=Depends(require_user),
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
     if await run_in_threadpool(verify_password, new_password, stored):
         raise HTTPException(status_code=400, detail="New password must be different from the current one")
-    await database["users"].update_one(
-        {"user_id": user["user_id"]},
-        {"$set": {"password_hash": await run_in_threadpool(hash_password, new_password), "updated_at": utcnow()}})
+    new_hash = await run_in_threadpool(hash_password, new_password)
+    # The write only lands if the credential is still the one just proven. Both
+    # checks above awaited a thread, and in that gap the real owner may have
+    # claimed this address through Google or Apple, which wipes the password: an
+    # unconditional write here would put the squatter's password straight back
+    # on the account the owner just took.
+    changed = await database["users"].update_one(
+        {"user_id": user["user_id"], "password_hash": stored},
+        {"$set": {"password_hash": new_hash, "updated_at": utcnow()}})
+    if not getattr(changed, "matched_count", 1):
+        raise HTTPException(
+            status_code=409,
+            detail="This account's sign-in changed while you were updating it. Please sign in again.")
 
     # Changing your password is how a person locks out a device they no longer
     # control — a sold laptop, an ex-partner's tablet. Only the forgotten-password
@@ -8057,10 +8261,18 @@ async def reset_password(payload: ResetPasswordIn):
 
     await database["users"].update_one(
         {"user_id": user["user_id"]},
-        {"$set": {"password_hash": await run_in_threadpool(hash_password, new_password), "updated_at": utcnow()}})
+        {"$set": {"password_hash": await run_in_threadpool(hash_password, new_password),
+                  # The reset code was mailed to this address: the same proof
+                  # the sign-up code is.
+                  "email_verified": True, "updated_at": utcnow()}})
     # The code is spent, and every session opened before the reset is now stale.
-    await database["password_resets"].delete_many({"user_id": user["user_id"]})
-    await database["user_sessions"].delete_many({"user_id": user["user_id"]})
+    if email_confirmed(user):
+        await database["password_resets"].delete_many({"user_id": user["user_id"]})
+        await database["user_sessions"].delete_many({"user_id": user["user_id"]})
+    else:
+        # The account never proved its address: whoever made it may have been
+        # a squatter, whose devices must stop hearing from the household too.
+        await _drop_account_credentials(database, user["user_id"])
     _auth_clear(identity)
     _auth_clear(f"login:{email}")
 
@@ -9674,7 +9886,11 @@ async def family_invite(payload: InviteIn, user=Depends(require_full_member)):
     # If this address already belongs to an account, tell that person inside
     # the app too — invitation emails are where invitations go to die.
     invited_user = await database["users"].find_one({"email": email}, {"_id": 0})
-    if invited_user and invited_user.get("family_id") != user["family_id"]:
+    # Only to an account that has proven the address: the push carries the
+    # invitation's token, and an unconfirmed holder of someone else's address
+    # must not be handed it.
+    if (invited_user and invited_user.get("family_id") != user["family_id"]
+            and email_confirmed(invited_user)):
         lang = invited_user.get("language") or "en"
         L = PUSH_I18N.get(lang, PUSH_I18N["en"])
         await send_push_to_user(
@@ -9864,7 +10080,11 @@ async def invites_for_me(
         return await _accept_invite_request(redeem_token, user)
     database = get_db()
     email = (user.get("email") or "").strip().lower()
-    if not email:
+    # An address nobody has proven is not a mailbox this account owns: anyone
+    # can type anyone's address into the sign-up form. Invitations addressed
+    # to it wait until the code from that inbox has been entered (found by the
+    # security scan of 2026-12: F3, invitations readable by a stranger).
+    if not email or not email_confirmed(user):
         return []
 
     seen_token = x_seen if isinstance(x_seen, str) and x_seen else None
@@ -11685,6 +11905,13 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
         )
     if invitee.get("family_id") == user["family_id"]:
         raise HTTPException(status_code=409, detail="They are already in your household")
+    # An account that has not proven it owns this address is not "them".
+    if not email_confirmed(invitee):
+        raise HTTPException(
+            status_code=409,
+            detail="They have not confirmed their email yet. "
+                   "Ask them to open Ahenora and enter the code we emailed, then try again.",
+        )
     # The invited person has to have seen the invitation in their OWN app.
     #
     # Without this, any parent could name any registered email and pull that
@@ -11823,7 +12050,7 @@ async def _note_invite_seen_by_session(database, invite: dict, authorization) ->
     if not session or session.get("kind") == "child":
         return
     user = await database["users"].find_one({"user_id": session["user_id"]}, {"_id": 0})
-    if not user or user.get("is_teen"):
+    if not user or user.get("is_teen") or not email_confirmed(user):
         return
     invited = (invite.get("email") or "").strip().lower()
     if not invited or (user.get("email") or "").strip().lower() != invited:

@@ -1098,6 +1098,9 @@ export interface User {
   /** Password account (asks for the password to delete) vs Google (asks for a
    *  typed confirmation instead). */
   has_password?: boolean;
+  /** The address on the account is proven to be theirs (sign-up code, Google
+   *  or Apple). Absent on an older server, which means "do not ask". */
+  email_confirmed?: boolean;
   /** A restricted 13-17 account — routed to the teen view, not the full app. */
   is_teen?: boolean;
   is_helper?: boolean;
@@ -2403,6 +2406,11 @@ export const api = {
       '/auth/request-password-reset', { method: 'POST', body: { email } }),
   resetPassword: (data: { email: string; code: string; new_password: string }) =>
     request<{ user: User; session_token: string }>('/auth/reset-password', { method: 'POST', body: data }),
+  sendEmailCode: () =>
+    request<{ ok: boolean; already_confirmed?: boolean; sent?: boolean; email_configured?: boolean }>(
+      '/auth/email/send-code', { method: 'POST' }),
+  confirmEmailCode: (code: string) =>
+    request<{ ok: boolean; user: User }>('/auth/email/confirm', { method: 'POST', body: { code } }),
   logout: () => {
     cache.clear();
     return request('/auth/logout', { method: 'POST' });

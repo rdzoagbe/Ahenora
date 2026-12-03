@@ -37,11 +37,14 @@ class ChangingYourPassword(unittest.TestCase):
         server.get_db = self._get_db
 
     def _user(self, password="hunter2"):
+        # One hash for both: in the app the signed-in user IS the stored row, and
+        # the change is only written while the stored credential is still the
+        # one that was checked.
+        hashed = server.hash_password(password) if password else None
         asyncio.run(self.db["users"].insert_one({
             "user_id": "u1", "family_id": "fam1", "email": "r@x.com", "name": "Roland",
-            "password_hash": server.hash_password(password) if password else None}))
-        return {"user_id": "u1", "family_id": "fam1",
-                "password_hash": server.hash_password(password) if password else None}
+            "password_hash": hashed}))
+        return {"user_id": "u1", "family_id": "fam1", "password_hash": hashed}
 
     def _call(self, user, current, new):
         return asyncio.run(server.change_password(
