@@ -342,6 +342,8 @@ class InviterCompletesJoin(LoginJoinsFamily):
 
     def test_add_now_moves_the_existing_account(self):
         db = self._db()
+        # The invitee has seen the invitation in their own app.
+        db["family_invites"].rows[0]["seen_by_user_id"] = "u_wife"
         server.get_db = lambda: db
         res = asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
         self.assertTrue(res["joined"])
@@ -349,6 +351,59 @@ class InviterCompletesJoin(LoginJoinsFamily):
         self.assertEqual(wife["family_id"], "fam_main")
         self.assertEqual(db["family_invites"].rows[0]["status"], "accepted")
         self.assertIn(("u_wife", "fam_main"), self.added)
+
+    def test_add_now_is_refused_until_the_invitee_has_seen_it(self):
+        # A forced join: any parent could name any registered email and pull
+        # that account in without the person knowing (security scan F2).
+        db = self._db()
+        server.get_db = lambda: db
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIn("open Ahenora", ctx.exception.detail)
+        self.assertEqual(db["users"].rows[0]["family_id"], "fam_solo")
+        self.assertEqual(self.added, [])
+        self.assertEqual(db["family_invites"].rows[0]["status"], "pending")
+
+    def test_someone_elses_sighting_does_not_count(self):
+        # Stamped for a different account (or none): still refused.
+        db = self._db()
+        db["family_invites"].rows[0]["seen_by_user_id"] = "u_someone_else"
+        server.get_db = lambda: db
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(db["users"].rows[0]["family_id"], "fam_solo")
+
+    def test_the_invitees_own_app_read_is_what_unlocks_it(self):
+        # The whole path: not seen -> refused; the invitee's app reads its
+        # invitations -> allowed.
+        db = self._db()
+        server.get_db = lambda: db
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException):
+            asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
+        wife = {"user_id": "u_wife", "email": "wife@x.com", "name": "Ama",
+                "family_id": "fam_solo"}
+        asyncio.run(server.invites_for_me(user=wife))
+        self.assertEqual(db["family_invites"].rows[0]["seen_by_user_id"], "u_wife")
+        res = asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
+        self.assertTrue(res["joined"])
+
+    def test_following_the_link_is_not_the_invitee_seeing_it(self):
+        # The unauthenticated link lookup stamps "opened" for anyone; it must
+        # never stamp who saw it, or a parent could unlock it themselves.
+        db = self._db()
+        server.get_db = lambda: db
+        # What the link lookup does for anyone who opens it.
+        asyncio.run(server._mark_invite_opened(db, db["family_invites"].rows[0]))
+        self.assertIsNotNone(db["family_invites"].rows[0].get("opened_at"))
+        self.assertNotIn("seen_by_user_id", db["family_invites"].rows[0])
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException):
+            asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
 
     def test_no_account_yet_is_a_clear_error(self):
         db = self._db()

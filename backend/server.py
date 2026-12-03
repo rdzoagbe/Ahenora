@@ -9808,6 +9808,11 @@ async def invites_for_me(
             continue
         # Seen in the app counts as opened: the join card is the invitation.
         await _mark_invite_opened(database, item)
+        # And who saw it, by their own signed-in session. "Opened" above is
+        # also stamped by anyone holding the link, so it proves nothing about
+        # the invitee; this does, and "Add now" asks for it (see
+        # complete_family_invite).
+        await _mark_invite_seen_by(database, item, user.get("user_id"))
         inviter = await database["users"].find_one(
             {"user_id": item.get("created_by_user_id")},
             {"_id": 0},
@@ -11597,6 +11602,21 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
         )
     if invitee.get("family_id") == user["family_id"]:
         raise HTTPException(status_code=409, detail="They are already in your household")
+    # The invited person has to have seen the invitation in their OWN app.
+    #
+    # Without this, any parent could name any registered email and pull that
+    # account into their household (as a teen or a helper if they chose, and
+    # with the account's children) without the person ever knowing: a
+    # forced join, found by the security scan of 2026-12-01 (F2). This button
+    # exists for an invitee whose phone can READ the invitation but cannot
+    # deliver the acceptance, and reading is exactly what records this, so
+    # that family keeps its way through and nobody else gets one.
+    if invite.get("seen_by_user_id") != invitee.get("user_id"):
+        raise HTTPException(
+            status_code=409,
+            detail="They have not seen the invitation in their app yet. "
+                   "Ask them to open Ahenora, then try again.",
+        )
     fresh, joined = await _accept_invite_for_user(
         database, invitee, invite, user["family_id"]
     )
@@ -11704,6 +11724,21 @@ async def _mark_invite_opened(database, invite: dict) -> None:
         {"invite_id": invite["invite_id"], "opened_at": None},
         {"$set": {"opened_at": now}})
     invite["opened_at"] = now
+
+
+async def _mark_invite_seen_by(database, invite: dict, user_id: Optional[str]) -> None:
+    """Remember that THIS signed-in account was shown the invitation.
+
+    Written only from the authenticated "invites for me" read, where the
+    caller is the account that owns the invited address. A link followed by
+    a stranger never writes it.
+    """
+    if not invite or not user_id or invite.get("seen_by_user_id") == user_id:
+        return
+    await database["family_invites"].update_one(
+        {"invite_id": invite["invite_id"]},
+        {"$set": {"seen_by_user_id": user_id, "seen_at": utcnow()}})
+    invite["seen_by_user_id"] = user_id
 
 
 class InviteAcceptIn(BaseModel):
