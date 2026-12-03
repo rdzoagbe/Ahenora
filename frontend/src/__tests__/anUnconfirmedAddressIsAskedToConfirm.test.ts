@@ -30,6 +30,11 @@ describe('confirming the address', () => {
     expect(prompt).toMatch(/autoSent.current/);
   });
 
+  it('starts afresh for the next account that signs in', () => {
+    expect(prompt).toMatch(/\[accountId\]/);
+    expect(prompt).toMatch(/setHidden\(false\)/);
+  });
+
   it('can be put off, and asks again next time the app opens', () => {
     expect(prompt).toMatch(/setHidden\(true\)/);
     expect(prompt).not.toMatch(/AsyncStorage|localStorage/);

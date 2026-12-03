@@ -349,6 +349,45 @@ class EmailConfirmation(unittest.TestCase):
             server.send_push_to_user, server.send_invite_email = real_push, real_mail
         self.assertEqual(pushes, [])
 
+    def test_a_login_already_past_the_password_check_does_not_survive_the_claim(self):
+        squat = self.register("victim@x.com")
+        uid = squat["user"]["user_id"]
+        real = server._accept_invite_for_user
+
+        async def claim_midway(database, user, invite, target):
+            # The owner's Google sign-in lands after the squatter's password
+            # was checked and before the squatter is given a session.
+            row = await database["users"].find_one({"user_id": uid}, {"_id": 0})
+            await server.claim_account_for_provider(database, row, {"google_sub": "g-owner"})
+            return await real(database, user, invite, target)
+        server._accept_invite_for_user = claim_midway
+        try:
+            with self.assertRaises(HTTPException) as ctx:
+                run(server.login_email(server.EmailLoginIn(
+                    email="victim@x.com", password="squatter-pass-1")))
+        finally:
+            server._accept_invite_for_user = real
+        self.assertEqual(ctx.exception.status_code, 401)
+        # Nothing the squatter could hold: the sign-up session went with the
+        # claim and the login's session was taken back.
+        self.assertEqual(self.session_count(uid), 0)
+        self.assertNotIn("password_hash", self.user(uid))
+
+    def test_a_normal_login_is_unaffected_by_the_recheck(self):
+        out = self.register("victim@x.com")
+        res = run(server.login_email(server.EmailLoginIn(
+            email="victim@x.com", password="squatter-pass-1")))
+        self.assertEqual(res["user"]["user_id"], out["user"]["user_id"])
+
+    def test_resending_reports_a_failed_delivery_honestly(self):
+        user = self._signed_up()
+
+        async def fail(to_email, name, code):
+            return {"sent": False}
+        server.send_email_confirmation_email = fail
+        out = run(server.send_email_confirmation_code(user=user, database=self.db))
+        self.assertIs(out["sent"], False)
+
     # ---- a reset code is the same proof ---------------------------------------
 
     def test_resetting_the_password_with_the_mailed_code_confirms_the_address(self):

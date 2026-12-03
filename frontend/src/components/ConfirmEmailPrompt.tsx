@@ -33,6 +33,15 @@ export function ConfirmEmailPrompt() {
   const needsCode = !!user && user.email_confirmed === false && !user.is_teen;
   const memberSince = user?.member_since ? Date.parse(user.member_since) : NaN;
   const predatesTheCode = Number.isFinite(memberSince) && Date.now() - memberSince > 2 * 60 * 60 * 1000;
+  // The card is mounted for the life of the app, not per account: someone who
+  // put it off and signed out must not leave the next account without it.
+  const accountId = user?.user_id;
+  useEffect(() => {
+    setHidden(false);
+    setCode('');
+    setNote(null);
+    autoSent.current = false;
+  }, [accountId]);
   useEffect(() => {
     if (!needsCode || !predatesTheCode || autoSent.current) return;
     autoSent.current = true;
@@ -80,7 +89,7 @@ export function ConfirmEmailPrompt() {
       // `email_configured` false means the server cannot send mail at all:
       // saying "a new code is on its way" would leave a person waiting for
       // something that is never coming.
-      setNote(res?.email_configured === false
+      setNote(res?.sent === false || res?.email_configured === false
         ? { text: t('confirm_email_send_failed'), bad: true }
         : { text: t('confirm_email_sent'), bad: false });
     } catch (e: any) {

@@ -7888,8 +7888,12 @@ async def send_email_confirmation_code(user=Depends(require_user), database=Depe
     if _auth_locked(identity):
         raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
     _auth_record_fail(identity)
-    await start_email_confirmation(database, user)
-    return {"ok": True, "email_configured": bool(RESEND_API_KEY and INVITE_FROM_EMAIL)}
+    result = await start_email_confirmation(database, user)
+    # `sent` is what actually happened (a provider rejection or timeout is
+    # not "mail is not configured"), so the app never promises a code that
+    # was not sent.
+    return {"ok": True, "sent": bool(isinstance(result, dict) and result.get("sent")),
+            "email_configured": bool(RESEND_API_KEY and INVITE_FROM_EMAIL)}
 
 
 @app.post("/api/auth/email/confirm")
@@ -7974,9 +7978,22 @@ async def login_email(payload: EmailLoginIn):
     # clicking an invite link could never join the inviting family.
     # Same semantics as Google sign-in and registration now.
     invite, target_family_id = await _resolve_invite(database, payload.invite_token, email)
+    verified_hash = user.get("password_hash")
     user, _ = await _accept_invite_for_user(database, user, invite, target_family_id)
 
     raw_session = await _issue_session(database, user["user_id"])
+    # The password was checked a moment ago, and the account may have changed
+    # hands since: a provider sign-in by the real owner removes an unconfirmed
+    # account's password and then its sessions. A login that was already past
+    # the password check when that ran would otherwise keep the session it is
+    # about to be given. Look again now that the session exists, and take it
+    # back if the password it was issued against is gone.
+    current = await database["users"].find_one(
+        {"user_id": user["user_id"]}, {"_id": 0, "password_hash": 1})
+    if not current or current.get("password_hash") != verified_hash:
+        await database["user_sessions"].delete_many({"token_hash": sha256(raw_session)})
+        _auth_record_fail(identity)
+        raise HTTPException(status_code=401, detail="Incorrect email or password")
     return {"user": public_user(user), "session_token": raw_session}
 
 
