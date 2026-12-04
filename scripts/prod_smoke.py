@@ -268,26 +268,14 @@ def main():
     invite_token = res["invite"]["token"]
     ok("invite created")
 
-    # 5. An address nobody has proven is shown no invitation (security F3).
+    # 5a. An address nobody has proven is shown no invitation (security F3).
     #
-    # This step used to assert the opposite — the field bug it was written for
-    # is that the invite link dies in a junk folder, so the invitee must be
-    # able to DISCOVER the invitation by simply signing in. Since #816 that
-    # discovery waits until the address has been confirmed with the code from
-    # its inbox, because anyone can type anyone's address into the sign-up
-    # form, and whoever creates an invitation is handed its link. The invitee
-    # here registered seconds ago at a domain that receives no mail, so it has
-    # no way to confirm and must be shown nothing.
-    #
-    # So the live assertion is now the security property itself: an account
-    # that has only TYPED the address is never handed an invitation addressed
-    # to it. If this ever surfaces again, F3 is back and a stranger can read —
-    # and accept — someone else's invitation.
-    #
-    # Link-free discovery for a CONFIRMED invitee is still worth smoking and
-    # is NOT covered here; it needs an invitee whose inbox this job can read,
-    # or a long-lived already-confirmed invitee account. Step 6 proves the
-    # other half: the person holding the link still joins.
+    # Anyone can type anyone's address into the sign-up form, and whoever
+    # creates an invitation is handed its link, so since #816 an invitation is
+    # only shown once the address has been confirmed with the code from its
+    # inbox. The invitee here registered seconds ago and has confirmed
+    # nothing: it must be shown nothing. If this ever surfaces again, F3 is
+    # back and a stranger can read — and accept — someone else's invitation.
     status, res = call("GET", "/family/invites/for-me", token=token_b)
     if status != 200:
         fail("unconfirmed address sees nothing", f"{status}: {res}")
@@ -298,7 +286,38 @@ def main():
              f"invitation addressed to it — security F3 is back: {res}")
     ok("an unconfirmed address is shown no invitation")
 
+    # 5b. The field bug this journey was written for: the invite link dies in
+    # a junk folder, so the invited person must be able to DISCOVER the
+    # invitation by simply signing in — once the address is theirs.
+    #
+    # The invitee's address is at a domain that receives no mail, so it cannot
+    # enter a code. /auth/smoke-confirm lets an account under the reserved
+    # smoke pattern, and no other, mark its own address confirmed; from there
+    # this is the real path a confirmed person takes. Marking an address
+    # confirmed twice changes nothing, so the call is safe to repeat.
+    #
+    # A production that predates the endpoint answers 404: say so and carry
+    # on, so this script can be deployed before the backend that carries it.
+    status, res = call("POST", "/auth/smoke-confirm", token=token_b, retry_safe=True)
+    if status == 404:
+        ok("discover invite", "skipped: /auth/smoke-confirm is not deployed yet")
+    elif status != 200:
+        fail("confirm smoke address", f"{status}: {res}")
+    else:
+        status, res = call("GET", "/family/invites/for-me", token=token_b)
+        if status != 200:
+            fail("discover invite", f"{status}: {res}")
+        tokens = [i.get("token") for i in (res if isinstance(res, list) else [])]
+        if invite_token not in tokens:
+            fail("discover invite", f"pending invite not surfaced after confirming: {res}")
+        ok("invite discovered without a link, once the address is confirmed")
+
     # 6. Accept while signed in.
+    #
+    # Once 5b has run, this is a CONFIRMED account accepting. That an
+    # unconfirmed holder of the link can still join is no longer smoked here;
+    # it is held by tests/test_email_confirmation.py
+    # (test_the_link_holder_still_joins_the_household_but_stays_unconfirmed).
     status, res = call("POST", "/family/invite/accept", {"token": invite_token}, token=token_b)
     if status != 200 or not res.get("joined"):
         fail("accept invite", f"{status}: {res}")

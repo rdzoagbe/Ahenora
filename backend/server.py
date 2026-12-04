@@ -6464,6 +6464,11 @@ def is_reserved_test_address(address: str) -> bool:
     return (address or "").strip().lower().endswith("@household-coo.smoke")
 
 
+# The one smoke account that is NOT thrown away: it owns the household every
+# run's invitee joins. Cleanup may erase any other smoke account in that
+# household; never this one.
+SMOKE_INVITER_EMAIL = "smoke-inviter@household-coo.smoke"
+
 RESERVED_ADDRESS_SKIP = {"sent": False, "provider": "skipped",
                          "error": "Reserved test address; not emailed."}
 
@@ -6853,22 +6858,111 @@ async def smoke_cleanup(payload: Optional[SmokeCleanupIn] = Body(None), user=Dep
     # Scoped to this caller's household, which at cleanup time IS the inviter's
     # family (the invitee joined it), so this stays a small indexed read rather
     # than a scan. Matching is done in Python, not with $regex.
+    #
+    # The role rule has a hole the smoke test itself walks into: its invitee
+    # joins as "Co-parent", which IS a parent role, so a run that died after
+    # accepting was never swept. And anyone may register a smoke address, so
+    # nothing wider than the role rule may run in a household merely because
+    # the caller's address matches. The anchor is the household the persistent
+    # inviter's ACCOUNT lives in, which nobody else can make theirs: there, and
+    # only there, every smoke-addressed row except the inviter's is residue.
     family_id = user.get("family_id")
     if family_id:
+        inviter = await database["users"].find_one({"email": SMOKE_INVITER_EMAIL}, {"_id": 0})
+        in_smoke_household = bool(inviter) and inviter.get("family_id") == family_id
+
+        def _is_residue(m: dict) -> bool:
+            addr = (m.get("email") or "").strip().lower()
+            if not _SMOKE_EMAIL_RE.match(addr):
+                return False
+            if not _is_parent_role(m.get("role")):
+                return True
+            return in_smoke_household and addr != SMOKE_INVITER_EMAIL
+
         stale = [m async for m in
                  database["family_members"].find({"family_id": family_id}, {"_id": 0})
-                 if _SMOKE_EMAIL_RE.match((m.get("email") or "").strip().lower())
-                 and not _is_parent_role(m.get("role"))]
+                 if _is_residue(m)]
         for m in stale:
             await database["family_members"].delete_many({"member_id": m["member_id"]})
             await _purge_smoke_account(
                 database, m.get("user_id"), (m.get("email") or "").strip().lower())
+
+        # A run that dies BETWEEN inviting and accepting leaves a different kind
+        # of residue, which the sweep above cannot see: the invitee never joined,
+        # so it has no member row here. What it leaves in this household is the
+        # pending invitation, and somewhere else a whole account in a household
+        # of its own. (3 December 2026: the journey stopped at "discover invite"
+        # and left exactly that.) The invitation is the thread to pull: a
+        # pending one in the smoke household, addressed to a smoke address, is
+        # residue, and so is the account at that address.
+        #
+        # ONLY in the smoke household. An invitation is something any household
+        # can write, to any address: were this to run wherever the caller lives,
+        # a stranger could register a smoke address, invite the inviter's from a
+        # household of their own, and have this erase the one account the whole
+        # check depends on. The inviter's own address is refused outright as
+        # well, and so is any account already living here, which the member
+        # sweep above has dealt with.
+        stale_invites = []
+        if in_smoke_household:
+            stale_invites = [i async for i in
+                             database["family_invites"].find({"family_id": family_id}, {"_id": 0})
+                             if i.get("status") == "pending"
+                             and _SMOKE_EMAIL_RE.match((i.get("email") or "").strip().lower())]
+        for inv in stale_invites:
+            addr = (inv.get("email") or "").strip().lower()
+            if addr == SMOKE_INVITER_EMAIL:
+                continue
+            orphan = await database["users"].find_one({"email": addr}, {"_id": 0})
+            if orphan and orphan.get("family_id") == family_id:
+                continue
+            orphan_id = orphan.get("user_id") if orphan else None
+            orphan_family = orphan.get("family_id") if orphan else None
+            if orphan_id:
+                await database["family_members"].delete_many({"user_id": orphan_id})
+            await _purge_smoke_account(database, orphan_id, addr)
+            if orphan_family:
+                remaining = await database["family_members"].find_one(
+                    {"family_id": orphan_family}, {"_id": 0})
+                if remaining is None:
+                    await database["families"].delete_many({"family_id": orphan_family})
 
     for fid in ((payload.family_ids if payload else None) or [])[:5]:
         remaining = await database["family_members"].find_one({"family_id": fid}, {"_id": 0})
         if remaining is None:
             await database["families"].delete_many({"family_id": fid})
     return {"ok": True}
+
+
+@app.post("/api/auth/smoke-confirm")
+async def smoke_confirm(user=Depends(require_user)):
+    """A smoke-test account marks its own made-up address as confirmed.
+
+    Since sign-up started proving addresses, an invitation is only shown to an
+    account that entered the code mailed to it. The production smoke test's
+    invitee lives at `@household-coo.smoke`, which is not a real domain and is
+    never mailed, so it could never enter a code — and the check this journey
+    was written for, "the invited person finds the invitation with no link",
+    could no longer be made against production at all.
+
+    This is the same narrow door as the cleanup above. Only an address under
+    the reserved pattern can use it, and `.smoke` is not a real domain, so no
+    such address is anybody's inbox. Anyone may REGISTER one, and that is fine:
+    confirming it unlocks exactly one thing, invitations addressed to that same
+    made-up address, which only someone who chose to invite it can have sent.
+    It reaches no real account and no real household. A real address, whatever
+    its owner types, is refused.
+    """
+    database = get_db()
+    email = (user.get("email") or "").strip().lower()
+    if not _SMOKE_EMAIL_RE.match(email):
+        raise HTTPException(status_code=403, detail="Not a smoke-test account")
+    await database["users"].update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {"email_verified": True, "updated_at": utcnow()},
+         "$unset": {"email_code_hash": "", "email_code_expires_at": "", "email_code_attempts": ""}})
+    fresh = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
+    return {"ok": True, "user": public_user(fresh or user)}
 
 
 class DeleteAccountIn(BaseModel):
