@@ -1,4 +1,5 @@
 fastapi==0.165.0
+opentelemetry-api>=1.44.0,<1.46  # transitive via fastapi, which leaves it unbounded. 1.46.0 (2026-12-04) made opentelemetry._logs.get_logger() keyword-only after `name`; fastapi 0.165.0's native telemetry still calls it positionally (fastapi/telemetry/_asgi.py), so EVERY request raises TypeError before reaching any of our code — a bare 500 carrying none of the security headers. Lift the cap once fastapi passes those arguments by keyword
 uvicorn==0.54.0
 cryptography>=50.0.2  # hard dependency of google-auth (id-token verification)
 pymongo==4.20.1  # transitive via motor; pinned deliberately so deploys don't drift
