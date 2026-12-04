@@ -268,14 +268,35 @@ def main():
     invite_token = res["invite"]["token"]
     ok("invite created")
 
-    # 5. The field bug: the invitee must discover the invite with NO link.
+    # 5. An address nobody has proven is shown no invitation (security F3).
+    #
+    # This step used to assert the opposite — the field bug it was written for
+    # is that the invite link dies in a junk folder, so the invitee must be
+    # able to DISCOVER the invitation by simply signing in. Since #816 that
+    # discovery waits until the address has been confirmed with the code from
+    # its inbox, because anyone can type anyone's address into the sign-up
+    # form, and whoever creates an invitation is handed its link. The invitee
+    # here registered seconds ago at a domain that receives no mail, so it has
+    # no way to confirm and must be shown nothing.
+    #
+    # So the live assertion is now the security property itself: an account
+    # that has only TYPED the address is never handed an invitation addressed
+    # to it. If this ever surfaces again, F3 is back and a stranger can read —
+    # and accept — someone else's invitation.
+    #
+    # Link-free discovery for a CONFIRMED invitee is still worth smoking and
+    # is NOT covered here; it needs an invitee whose inbox this job can read,
+    # or a long-lived already-confirmed invitee account. Step 6 proves the
+    # other half: the person holding the link still joins.
     status, res = call("GET", "/family/invites/for-me", token=token_b)
     if status != 200:
-        fail("discover invite", f"{status}: {res}")
-    tokens = [i.get("token") for i in res]
-    if invite_token not in tokens:
-        fail("discover invite", f"pending invite not surfaced: {res}")
-    ok("invite discovered without a link")
+        fail("unconfirmed address sees nothing", f"{status}: {res}")
+    tokens = [i.get("token") for i in (res if isinstance(res, list) else [])]
+    if invite_token in tokens:
+        fail("unconfirmed address sees nothing",
+             "an account that has not confirmed its address was shown the "
+             f"invitation addressed to it — security F3 is back: {res}")
+    ok("an unconfirmed address is shown no invitation")
 
     # 6. Accept while signed in.
     status, res = call("POST", "/family/invite/accept", {"token": invite_token}, token=token_b)
