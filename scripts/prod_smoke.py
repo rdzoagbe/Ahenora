@@ -313,6 +313,11 @@ def main():
         ok("invite discovered without a link, once the address is confirmed")
 
     # 6. Accept while signed in.
+    #
+    # Once 5b has run, this is a CONFIRMED account accepting. That an
+    # unconfirmed holder of the link can still join is no longer smoked here;
+    # it is held by tests/test_email_confirmation.py
+    # (test_the_link_holder_still_joins_the_household_but_stays_unconfirmed).
     status, res = call("POST", "/family/invite/accept", {"token": invite_token}, token=token_b)
     if status != 200 or not res.get("joined"):
         fail("accept invite", f"{status}: {res}")

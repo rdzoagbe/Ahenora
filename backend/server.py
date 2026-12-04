@@ -6464,6 +6464,11 @@ def is_reserved_test_address(address: str) -> bool:
     return (address or "").strip().lower().endswith("@household-coo.smoke")
 
 
+# The one smoke account that is NOT thrown away: it owns the household every
+# run's invitee joins. Cleanup may erase any other smoke account in that
+# household; never this one.
+SMOKE_INVITER_EMAIL = "smoke-inviter@household-coo.smoke"
+
 RESERVED_ADDRESS_SKIP = {"sent": False, "provider": "skipped",
                          "error": "Reserved test address; not emailed."}
 
@@ -6853,12 +6858,30 @@ async def smoke_cleanup(payload: Optional[SmokeCleanupIn] = Body(None), user=Dep
     # Scoped to this caller's household, which at cleanup time IS the inviter's
     # family (the invitee joined it), so this stays a small indexed read rather
     # than a scan. Matching is done in Python, not with $regex.
+    #
+    # The role rule has a hole the smoke test itself walks into: its invitee
+    # joins as "Co-parent", which IS a parent role, so a run that died after
+    # accepting was never swept. And anyone may register a smoke address, so
+    # nothing wider than the role rule may run in a household merely because
+    # the caller's address matches. The anchor is the household the persistent
+    # inviter's ACCOUNT lives in, which nobody else can make theirs: there, and
+    # only there, every smoke-addressed row except the inviter's is residue.
     family_id = user.get("family_id")
     if family_id:
+        inviter = await database["users"].find_one({"email": SMOKE_INVITER_EMAIL}, {"_id": 0})
+        in_smoke_household = bool(inviter) and inviter.get("family_id") == family_id
+
+        def _is_residue(m: dict) -> bool:
+            addr = (m.get("email") or "").strip().lower()
+            if not _SMOKE_EMAIL_RE.match(addr):
+                return False
+            if not _is_parent_role(m.get("role")):
+                return True
+            return in_smoke_household and addr != SMOKE_INVITER_EMAIL
+
         stale = [m async for m in
                  database["family_members"].find({"family_id": family_id}, {"_id": 0})
-                 if _SMOKE_EMAIL_RE.match((m.get("email") or "").strip().lower())
-                 and not _is_parent_role(m.get("role"))]
+                 if _is_residue(m)]
         for m in stale:
             await database["family_members"].delete_many({"member_id": m["member_id"]})
             await _purge_smoke_account(
@@ -6870,16 +6893,26 @@ async def smoke_cleanup(payload: Optional[SmokeCleanupIn] = Body(None), user=Dep
         # pending invitation, and somewhere else a whole account in a household
         # of its own. (3 December 2026: the journey stopped at "discover invite"
         # and left exactly that.) The invitation is the thread to pull: a
-        # pending one in this family, addressed to a smoke address, is residue,
-        # and so is the account at that address — unless it lives in THIS
-        # household, where the role rule above has already had its say and the
-        # founder must never be touched.
-        stale_invites = [i async for i in
-                         database["family_invites"].find({"family_id": family_id}, {"_id": 0})
-                         if i.get("status") == "pending"
-                         and _SMOKE_EMAIL_RE.match((i.get("email") or "").strip().lower())]
+        # pending one in the smoke household, addressed to a smoke address, is
+        # residue, and so is the account at that address.
+        #
+        # ONLY in the smoke household. An invitation is something any household
+        # can write, to any address: were this to run wherever the caller lives,
+        # a stranger could register a smoke address, invite the inviter's from a
+        # household of their own, and have this erase the one account the whole
+        # check depends on. The inviter's own address is refused outright as
+        # well, and so is any account already living here, which the member
+        # sweep above has dealt with.
+        stale_invites = []
+        if in_smoke_household:
+            stale_invites = [i async for i in
+                             database["family_invites"].find({"family_id": family_id}, {"_id": 0})
+                             if i.get("status") == "pending"
+                             and _SMOKE_EMAIL_RE.match((i.get("email") or "").strip().lower())]
         for inv in stale_invites:
             addr = (inv.get("email") or "").strip().lower()
+            if addr == SMOKE_INVITER_EMAIL:
+                continue
             orphan = await database["users"].find_one({"email": addr}, {"_id": 0})
             if orphan and orphan.get("family_id") == family_id:
                 continue
@@ -6912,11 +6945,13 @@ async def smoke_confirm(user=Depends(require_user)):
     was written for, "the invited person finds the invitation with no link",
     could no longer be made against production at all.
 
-    This is the same narrow door as the cleanup above, and it is safe for the
-    same reason: only an address under the reserved pattern can use it, nobody
-    can own such an address, and no family invites one. Confirming it unlocks
-    exactly one thing, invitations addressed to that same made-up address. A
-    real account, whatever it types, is refused.
+    This is the same narrow door as the cleanup above. Only an address under
+    the reserved pattern can use it, and `.smoke` is not a real domain, so no
+    such address is anybody's inbox. Anyone may REGISTER one, and that is fine:
+    confirming it unlocks exactly one thing, invitations addressed to that same
+    made-up address, which only someone who chose to invite it can have sent.
+    It reaches no real account and no real household. A real address, whatever
+    its owner types, is refused.
     """
     database = get_db()
     email = (user.get("email") or "").strip().lower()

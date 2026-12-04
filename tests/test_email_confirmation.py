@@ -568,6 +568,50 @@ class TheSmokeTestCanConfirmItsOwnAddress(unittest.TestCase):
         self.assertEqual([i["invite_id"] for i in self.db["family_invites"].rows], ["i_real"])
         self.assertIn("u_real", [u["user_id"] for u in self.db["users"].rows])
 
+    def test_a_stranger_cannot_use_cleanup_to_erase_the_smoke_inviter(self):
+        """Anyone can register a smoke address and write an invitation.
+
+        From a household of their own they invite the inviter's address, and
+        another run's invitee, then ask for cleanup. Nothing outside their own
+        account may go.
+        """
+        self._household_after_a_dead_run()
+        run(self.db["families"].insert_one({"family_id": "fam_evil"}))
+        evil = {"user_id": "u_evil", "family_id": "fam_evil",
+                "email": "smoke-evil@household-coo.smoke", "name": "Stranger"}
+        run(self.db["users"].insert_one(dict(evil)))
+        run(self.db["family_members"].insert_one({
+            "member_id": "m_evil", "family_id": "fam_evil", "user_id": "u_evil",
+            "email": evil["email"], "name": "Stranger", "role": "Parent"}))
+        for n, target in enumerate(("smoke-inviter@household-coo.smoke",
+                                    "smoke-deadbeef@household-coo.smoke",
+                                    "smoke-abc123@household-coo.smoke")):
+            run(self.db["family_invites"].insert_one({
+                "invite_id": f"i_evil{n}", "token": f"t_evil{n}", "family_id": "fam_evil",
+                "status": "pending", "email": target}))
+        run(server.smoke_cleanup(server.SmokeCleanupIn(), user=evil))
+        self.assertEqual(sorted(u["user_id"] for u in self.db["users"].rows),
+                         ["u_inv", "u_me", "u_orphan"])
+        self.assertEqual(sorted(m["member_id"] for m in self.db["family_members"].rows),
+                         ["m_inviter", "m_me", "m_orphan"])
+        self.assertIn("fam_smoke", [f["family_id"] for f in self.db["families"].rows])
+        self.assertIn("fam_orphan", [f["family_id"] for f in self.db["families"].rows])
+
+    def test_cleanup_removes_a_co_parent_invitee_left_by_a_run_that_died_after_joining(self):
+        """The invitee joins as "Co-parent", which is a parent role, so the
+        non-parent rule alone never swept it and the next run stayed red."""
+        me = self._household_after_a_dead_run()
+        run(self.db["users"].insert_one({
+            "user_id": "u_old", "family_id": "fam_smoke",
+            "email": "smoke-0ld0ld@household-coo.smoke", "name": "Smoke Invitee"}))
+        run(self.db["family_members"].insert_one({
+            "member_id": "m_old", "family_id": "fam_smoke", "user_id": "u_old",
+            "email": "smoke-0ld0ld@household-coo.smoke", "name": "Smoke Invitee",
+            "role": "Co-parent"}))
+        run(server.smoke_cleanup(server.SmokeCleanupIn(), user=me))
+        self.assertEqual([u["user_id"] for u in self.db["users"].rows], ["u_inv"])
+        self.assertEqual([m["member_id"] for m in self.db["family_members"].rows], ["m_inviter"])
+
     def test_cleanup_never_touches_the_founder_even_if_invited_by_mistake(self):
         me = self._household_after_a_dead_run()
         run(self.db["family_invites"].insert_one({
