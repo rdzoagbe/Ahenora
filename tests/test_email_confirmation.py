@@ -448,5 +448,135 @@ class EmailConfirmation(unittest.TestCase):
         self.assertTrue(self.user(uid)["email_verified"])
 
 
+@unittest.skipUnless(HAVE, "backend deps not installed")
+class TheSmokeTestCanConfirmItsOwnAddress(unittest.TestCase):
+    """The production smoke invitee lives at a domain that receives no mail.
+
+    It can never enter a code, so the live check "a confirmed person finds
+    their invitation with no link" needs one narrow door: an account under the
+    reserved smoke pattern may mark its own address confirmed. Nobody else may.
+    """
+
+    SMOKE = "smoke-abc123@household-coo.smoke"
+
+    # The same fake database and helpers, without running that class's tests
+    # a second time.
+    setUp = EmailConfirmation.setUp
+    tearDown = EmailConfirmation.tearDown
+    register = EmailConfirmation.register
+    user = EmailConfirmation.user
+    _seed_household_with_invite = EmailConfirmation._seed_household_with_invite
+
+    def test_a_smoke_address_confirms_itself_and_then_finds_its_invitation(self):
+        self._seed_household_with_invite(self.SMOKE)
+        out = self.register(self.SMOKE)
+        uid = out["user"]["user_id"]
+        self.assertEqual(run(server.invites_for_me(user=self.user(uid))), [])
+        res = run(server.smoke_confirm(user=self.user(uid)))
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["user"]["email_confirmed"])
+        row = self.user(uid)
+        self.assertTrue(row["email_verified"])
+        self.assertNotIn("email_code_hash", row)
+        rows = run(server.invites_for_me(user=row))
+        self.assertEqual([r["token"] for r in rows], ["tok1"])
+
+    def test_confirming_twice_changes_nothing(self):
+        out = self.register(self.SMOKE)
+        uid = out["user"]["user_id"]
+        run(server.smoke_confirm(user=self.user(uid)))
+        res = run(server.smoke_confirm(user=self.user(uid)))
+        self.assertTrue(res["ok"])
+        self.assertTrue(self.user(uid)["email_verified"])
+
+    def test_a_real_address_is_refused_and_stays_unconfirmed(self):
+        for address in ("parent@gmail.com", "household-coo.smoke@gmail.com",
+                        "smoke-abc@household-coo.smoke.evil.com",
+                        "someone@household-coo.smoke"):
+            with self.subTest(address=address):
+                out = self.register(address)
+                uid = out["user"]["user_id"]
+                with self.assertRaises(HTTPException) as ctx:
+                    run(server.smoke_confirm(user=self.user(uid)))
+                self.assertEqual(ctx.exception.status_code, 403)
+                self.assertFalse(server.email_confirmed(self.user(uid)))
+
+    def test_the_door_needs_a_signed_in_account(self):
+        route = [r for r in server.app.routes
+                 if getattr(r, "path", "") == "/api/auth/smoke-confirm"]
+        # The smoke script skips its discovery step on a 404, so the route
+        # disappearing must fail here rather than pass quietly there.
+        self.assertEqual(len(route), 1)
+        self.assertEqual(route[0].methods, {"POST"})
+        depends = [d.call for d in route[0].dependant.dependencies]
+        self.assertIn(server.require_user, depends)
+
+    # ---- a run that died between inviting and accepting ----------------------
+
+    def _household_after_a_dead_run(self):
+        now = server.utcnow()
+        run(self.db["families"].insert_one({"family_id": "fam_smoke"}))
+        run(self.db["families"].insert_one({"family_id": "fam_orphan"}))
+        run(self.db["users"].insert_one({
+            "user_id": "u_inv", "family_id": "fam_smoke",
+            "email": "smoke-inviter@household-coo.smoke", "name": "Smoke Inviter"}))
+        run(self.db["family_members"].insert_one({
+            "member_id": "m_inviter", "family_id": "fam_smoke", "user_id": "u_inv",
+            "email": "smoke-inviter@household-coo.smoke", "name": "Smoke Inviter",
+            "role": "Parent"}))
+        # The dead run: an account in a household of its own, never joined.
+        run(self.db["users"].insert_one({
+            "user_id": "u_orphan", "family_id": "fam_orphan",
+            "email": "smoke-deadbeef@household-coo.smoke", "name": "Smoke Invitee"}))
+        run(self.db["family_members"].insert_one({
+            "member_id": "m_orphan", "family_id": "fam_orphan", "user_id": "u_orphan",
+            "email": "smoke-deadbeef@household-coo.smoke", "name": "Smoke Invitee",
+            "role": "Parent"}))
+        run(self.db["user_sessions"].insert_one({"user_id": "u_orphan", "token_hash": "x"}))
+        run(self.db["family_invites"].insert_one({
+            "invite_id": "i_dead", "token": "t_dead", "family_id": "fam_smoke",
+            "status": "pending", "email": "smoke-deadbeef@household-coo.smoke",
+            "expires_at": now + timedelta(days=5)}))
+        # This run's invitee, joined and now cleaning up.
+        me = {"user_id": "u_me", "family_id": "fam_smoke",
+              "email": "smoke-abc123@household-coo.smoke", "name": "Smoke Invitee"}
+        run(self.db["users"].insert_one(dict(me)))
+        run(self.db["family_members"].insert_one({
+            "member_id": "m_me", "family_id": "fam_smoke", "user_id": "u_me",
+            "email": me["email"], "name": "Smoke Invitee", "role": "Co-parent"}))
+        return me
+
+    def test_cleanup_removes_an_invitee_that_never_joined(self):
+        me = self._household_after_a_dead_run()
+        run(server.smoke_cleanup(server.SmokeCleanupIn(), user=me))
+        self.assertEqual([u["user_id"] for u in self.db["users"].rows], ["u_inv"])
+        self.assertEqual([m["member_id"] for m in self.db["family_members"].rows], ["m_inviter"])
+        self.assertEqual(self.db["family_invites"].rows, [])
+        self.assertEqual(self.db["user_sessions"].rows, [])
+        self.assertEqual(sorted(f["family_id"] for f in self.db["families"].rows), ["fam_smoke"])
+
+    def test_cleanup_leaves_a_real_persons_pending_invitation_alone(self):
+        me = self._household_after_a_dead_run()
+        now = server.utcnow()
+        run(self.db["users"].insert_one({
+            "user_id": "u_real", "family_id": "fam_real", "email": "granny@gmail.com"}))
+        run(self.db["family_invites"].insert_one({
+            "invite_id": "i_real", "token": "t_real", "family_id": "fam_smoke",
+            "status": "pending", "email": "granny@gmail.com",
+            "expires_at": now + timedelta(days=5)}))
+        run(server.smoke_cleanup(server.SmokeCleanupIn(), user=me))
+        self.assertEqual([i["invite_id"] for i in self.db["family_invites"].rows], ["i_real"])
+        self.assertIn("u_real", [u["user_id"] for u in self.db["users"].rows])
+
+    def test_cleanup_never_touches_the_founder_even_if_invited_by_mistake(self):
+        me = self._household_after_a_dead_run()
+        run(self.db["family_invites"].insert_one({
+            "invite_id": "i_self", "token": "t_self", "family_id": "fam_smoke",
+            "status": "pending", "email": "smoke-inviter@household-coo.smoke"}))
+        run(server.smoke_cleanup(server.SmokeCleanupIn(), user=me))
+        self.assertIn("u_inv", [u["user_id"] for u in self.db["users"].rows])
+        self.assertIn("m_inviter", [m["member_id"] for m in self.db["family_members"].rows])
+
+
 if __name__ == "__main__":
     unittest.main()

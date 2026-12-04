@@ -6864,11 +6864,70 @@ async def smoke_cleanup(payload: Optional[SmokeCleanupIn] = Body(None), user=Dep
             await _purge_smoke_account(
                 database, m.get("user_id"), (m.get("email") or "").strip().lower())
 
+        # A run that dies BETWEEN inviting and accepting leaves a different kind
+        # of residue, which the sweep above cannot see: the invitee never joined,
+        # so it has no member row here. What it leaves in this household is the
+        # pending invitation, and somewhere else a whole account in a household
+        # of its own. (3 December 2026: the journey stopped at "discover invite"
+        # and left exactly that.) The invitation is the thread to pull: a
+        # pending one in this family, addressed to a smoke address, is residue,
+        # and so is the account at that address — unless it lives in THIS
+        # household, where the role rule above has already had its say and the
+        # founder must never be touched.
+        stale_invites = [i async for i in
+                         database["family_invites"].find({"family_id": family_id}, {"_id": 0})
+                         if i.get("status") == "pending"
+                         and _SMOKE_EMAIL_RE.match((i.get("email") or "").strip().lower())]
+        for inv in stale_invites:
+            addr = (inv.get("email") or "").strip().lower()
+            orphan = await database["users"].find_one({"email": addr}, {"_id": 0})
+            if orphan and orphan.get("family_id") == family_id:
+                continue
+            orphan_id = orphan.get("user_id") if orphan else None
+            orphan_family = orphan.get("family_id") if orphan else None
+            if orphan_id:
+                await database["family_members"].delete_many({"user_id": orphan_id})
+            await _purge_smoke_account(database, orphan_id, addr)
+            if orphan_family:
+                remaining = await database["family_members"].find_one(
+                    {"family_id": orphan_family}, {"_id": 0})
+                if remaining is None:
+                    await database["families"].delete_many({"family_id": orphan_family})
+
     for fid in ((payload.family_ids if payload else None) or [])[:5]:
         remaining = await database["family_members"].find_one({"family_id": fid}, {"_id": 0})
         if remaining is None:
             await database["families"].delete_many({"family_id": fid})
     return {"ok": True}
+
+
+@app.post("/api/auth/smoke-confirm")
+async def smoke_confirm(user=Depends(require_user)):
+    """A smoke-test account marks its own made-up address as confirmed.
+
+    Since sign-up started proving addresses, an invitation is only shown to an
+    account that entered the code mailed to it. The production smoke test's
+    invitee lives at `@household-coo.smoke`, which is not a real domain and is
+    never mailed, so it could never enter a code — and the check this journey
+    was written for, "the invited person finds the invitation with no link",
+    could no longer be made against production at all.
+
+    This is the same narrow door as the cleanup above, and it is safe for the
+    same reason: only an address under the reserved pattern can use it, nobody
+    can own such an address, and no family invites one. Confirming it unlocks
+    exactly one thing, invitations addressed to that same made-up address. A
+    real account, whatever it types, is refused.
+    """
+    database = get_db()
+    email = (user.get("email") or "").strip().lower()
+    if not _SMOKE_EMAIL_RE.match(email):
+        raise HTTPException(status_code=403, detail="Not a smoke-test account")
+    await database["users"].update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {"email_verified": True, "updated_at": utcnow()},
+         "$unset": {"email_code_hash": "", "email_code_expires_at": "", "email_code_attempts": ""}})
+    fresh = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
+    return {"ok": True, "user": public_user(fresh or user)}
 
 
 class DeleteAccountIn(BaseModel):
