@@ -62,6 +62,60 @@ We don't sell your data. Everything is encrypted in transit, and you're always i
 Every new household gets the whole app free for 14 days, with no card. After that, Free keeps two adults organised, and Family brings the kids' side — up to five children — with meal planning and unlimited scans. Bring calm to the kids' week — try Ahenora today.
 ```
 
+### French (France)
+
+Added 2026-12-05. The French listing still carried the co-parenting text from
+before the kids' week led the page, while its screenshots lead with chores. The
+name and the description are the App Store French ones
+(`docs/APP_STORE_LISTING.md`), so the two stores say the same thing.
+
+**Nom de l'application** (max 30)
+```
+Ahenora : Tableau de corvées
+```
+
+**Description courte** (max 80)
+```
+Corvées, étoiles et argent de poche : la semaine des enfants, l'agenda familial
+```
+
+**Description complète** (max 4000)
+```
+Ahenora est l'organiseur familial qui fait tourner la semaine des enfants : un tableau de corvées avec des étoiles qu'ils ont envie de gagner, des récompenses que vous choisissez, une récompense du week-end à mériter, et l'argent de poche versé à l'heure — avec l'agenda familial, les repas et les papiers autour.
+
+Fini les post-it, les conversations de groupe et les rappels que personne ne retient. Que vous soyez deux parents, un parent solo, ou coparents entre deux maisons, Ahenora met tout le monde sur la même page.
+
+LA SEMAINE DES ENFANTS
+
+• Tableau de corvées et étoiles — Donnez des étoiles pour les corvées faites. Elles s'accumulent et s'échangent contre les récompenses que vous décidez : du temps d'écran, une sortie, de l'argent de poche. C'est vous qui fixez ce que vaut une étoile.
+• Une bonne semaine mérite une récompense — Les étoiles gagnées dans la semaine comptent pour une récompense du week-end, et une semaine complète rapporte une étoile bonus. Le compteur repart chaque lundi ; les étoiles économisées restent à l'enfant.
+• Argent de poche — Fixez un montant et une échéance, recevez un rappel la veille, notez le versement. Chaque étoile et chaque versement sont dans un carnet que les deux parents peuvent lire.
+• Mode enfant — Tendez votre téléphone : il n'affiche que les corvées et les étoiles de cet enfant, avec un code PIN pour en sortir.
+• Comptes ado — Votre 13-17 ans a son propre espace privé : seulement ses tâches et l'agenda partagé. Il coche, vous validez.
+• Deux maisons — Les coparents voient les mêmes semaines de garde et les mêmes corvées, quelle que soit la maison où l'enfant est cette semaine.
+
+AUTOUR, LE RESTE DU FOYER
+
+• Agenda familial partagé — Toute la semaine de la famille d'un coup d'œil. Importez votre agenda Google ou Outlook, journées entières comprises.
+• Tâches et rappels — Notez les mots à signer, les rendez-vous et les courses à faire, attribuez-les, et recevez un rappel avant l'échéance.
+• Repas et liste de courses — Planifiez les dîners de la semaine, avec des recettes pas à pas, et une liste partagée qui se range toute seule par rayon.
+• Scannez vos papiers — Photographiez un mot de l'école ou une facture : Ahenora en lit la date et vous propose de créer l'événement dans l'agenda.
+• Coffre sécurisé — Rangez les documents importants du foyer, classés par catégorie.
+• Discussion et notes de passage de relais — Laissez un mot à votre conjoint et tenez toute la famille au courant.
+
+PENSÉ POUR LES VRAIES FAMILLES
+
+Ahenora est fait pour les parents et les proches qui gèrent beaucoup : familles à deux parents, parents solos, et coparents qui organisent la vie entre deux maisons. Invitez votre conjoint, un grand-parent ou une nounou pour que tout le monde reste coordonné.
+
+PRIVÉ PAR PRINCIPE
+
+Nous ne vendons pas vos données. Tout est chiffré pendant le transport, et vous gardez la main : gérez les notifications, supprimez un contenu ou supprimez votre compte à tout moment depuis les Réglages.
+
+Chaque nouveau foyer profite de toute l'app gratuitement pendant 14 jours, sans carte. Ensuite, la formule Gratuite garde deux adultes organisés, et Famille apporte le côté enfants — jusqu'à cinq enfants — avec les repas et les scans illimités.
+
+Ramenez le calme dans la semaine des enfants — essayez Ahenora.
+```
+
 **App category:** Parenting (keep — broad discovery + your audience; don't switch to Productivity)
 
 **Tags:** chore chart, family organizer, chores, pocket money, allowance, family calendar, tasks, meal planner, co-parenting
