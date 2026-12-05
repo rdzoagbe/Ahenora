@@ -19,7 +19,7 @@ pixel count, so a second store is a size, not a second copy of this file. The
 fractions are the Play numbers divided by the Play canvas, which means the Play
 output is byte-for-byte what it was before this was parameterised.
 
-The raw captures are 1170x2532, comfortably above the widest phone image either
+The raw captures are 1236x2745, comfortably above the widest phone image either
 canvas asks for, so nothing has to be re-captured for the App Store.
 """
 import sys, os
@@ -63,19 +63,19 @@ SUB_MAX, SUB_MIN = round(38 * _w), round(28 * _w)
 SLIDES = {
     "en": [
         ("01-kids.png",     "Chores kids\nwant to finish",            "Stars, a weekend treat, pocket money on time"),
-        ("02-feed.png",     "The whole family's\nday, sorted",         "Tasks, reminders and the daily plan"),
-        ("03-calendar.png", "One shared\nfamily calendar",            "You each choose exactly what to share"),
-        ("04-kitchen.png",  "The week's meals,\nplanned in minutes",  "Snap a recipe, sync it to your shopping list"),
-        ("05-quickadd.png", "Capture anything\nin a single tap",      "Type it, scan it, or just say it"),
-        ("06-household.png","Everything a\nhousehold needs",          "Vault, calendar, kids and co-parenting"),
+        ("02-people.png",   "Every child's week,\nat a glance",       "Stars earned and jobs done, side by side"),
+        ("03-feed.png",     "The whole family's\nday, sorted",         "Tasks, reminders and the daily plan"),
+        ("04-calendar.png", "One shared\nfamily calendar",            "You each choose exactly what to share"),
+        ("05-kitchen.png",  "The week's meals,\nplanned in minutes",  "Snap a recipe, sync it to your shopping list"),
+        ("06-quickadd.png", "Capture anything\nin a single tap",      "Type it, scan it, or just say it"),
     ],
     "fr": [
         ("01-kids.png",     "Des corvées que les enfants\nont envie de finir",   "Des étoiles, une récompense le week-end, l'argent de poche à l'heure"),
-        ("02-feed.png",     "La journée de toute\nla famille, organisée",        "Tâches, rappels et le programme du jour"),
-        ("03-calendar.png", "Un seul calendrier\nfamilial partagé",              "Chacun choisit précisément ce qu'il partage"),
-        ("04-kitchen.png",  "Les repas de la semaine,\nplanifiés en minutes",    "Photographiez une recette, synchronisez la liste de courses"),
-        ("05-quickadd.png", "Capturez tout\nen un seul geste",                   "Écrivez-le, scannez-le, ou dites-le simplement"),
-        ("06-household.png","Tout ce dont un\nfoyer a besoin",                   "Coffre, calendrier, enfants et coparentalité"),
+        ("02-people.png",   "La semaine de chaque\nenfant, en un coup d'œil",    "Étoiles gagnées et corvées faites, côte à côte"),
+        ("03-feed.png",     "La journée de toute\nla famille, organisée",        "Tâches, rappels et le programme du jour"),
+        ("04-calendar.png", "Un seul calendrier\nfamilial partagé",              "Chacun choisit précisément ce qu'il partage"),
+        ("05-kitchen.png",  "Les repas de la semaine,\nplanifiés en minutes",    "Photographiez une recette, synchronisez la liste de courses"),
+        ("06-quickadd.png", "Capturez tout\nen un seul geste",                   "Écrivez-le, scannez-le, ou dites-le simplement"),
     ],
 }
 

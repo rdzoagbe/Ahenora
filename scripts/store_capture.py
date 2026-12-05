@@ -4,11 +4,16 @@ to a local backend seeded with a lively household so the screens look real.
 
 Usage: python3 scripts/store_capture.py <web_port> <api_port> <out_dir> [lang]
 
+The viewport comes from the environment, so the same script takes the tablet
+set: SC_W, SC_H (logical pixels, default 412x915) and SC_SCALE (default 3).
+The tablet screenshots in docs/store-assets were taken with
+SC_W=1440 SC_H=810 SC_SCALE=2, which gives 2880x1620 (16:9).
+
 `lang` (default "en") seeds language-appropriate content and flips the user's
 language server-side via PATCH /auth/language, so the whole UI chrome renders
 in that language for a localised store listing (e.g. fr-FR).
 """
-import asyncio, json, sys, urllib.request, uuid
+import asyncio, json, os, sys, urllib.request, uuid
 from datetime import datetime, timedelta, timezone
 from playwright.async_api import async_playwright
 from e2e_browser import launch_chromium
@@ -18,7 +23,10 @@ API = f"http://127.0.0.1:{sys.argv[2]}/api"
 OUT = sys.argv[3]
 LANG = sys.argv[4] if len(sys.argv) > 4 else "en"
 
-SCALE = 3  # deviceScaleFactor -> 390x844 logical => 1170x2532 image
+# 412 wide rather than 390: at 390 the child's page cut "Ama's stars" short.
+VW = int(os.environ.get("SC_W", "412"))
+VH = int(os.environ.get("SC_H", "915"))
+SCALE = int(os.environ.get("SC_SCALE", "3"))  # 412x915 x3 => 1236x2745 image
 
 # Per-language seed content. The kid names (Ama, Leo) and admin name (Jordan)
 # read naturally in every locale, so only the free-text content is translated.
@@ -105,6 +113,12 @@ def seed():
                                   (ama, 4, c["chores"][2][0]), (leo, 5, c["chores"][3][0])):
         api("POST", f"/family/members/{member['member_id']}/stars",
             {"delta": delta, "reason": reason}, tok)
+    # A few of today's jobs ticked off, so the week row and the family view
+    # show a day in progress rather than a list nobody has touched.
+    for member, count in ((ama, 2), (leo, 1)):
+        jobs = api("GET", f"/family/members/{member['member_id']}/jobs", None, tok)["jobs"]
+        for job in jobs[:count]:
+            api("POST", f"/chores/{job['chore_id']}/complete", {}, tok)
     # Rewards
     for title, cost, icon in c["rewards"]:
         api("POST", "/rewards", {"title": title, "cost_stars": cost, "icon": icon}, tok)
@@ -141,7 +155,7 @@ async def main():
     tok = seed()
     async with async_playwright() as pw:
         br = await launch_chromium(pw)
-        ctx = await br.new_context(viewport={"width": 390, "height": 844},
+        ctx = await br.new_context(viewport={"width": VW, "height": VH},
                                    device_scale_factor=SCALE)
         p = await ctx.new_page()
 
@@ -182,30 +196,42 @@ async def main():
             await p.screenshot(path=f"{OUT}/{name}.png")
             print("captured", name)
 
+        async def dismiss_notices():
+            # One-time cards (the trial's thank-you, "what's new", the policy
+            # notice) sit on top of the feed of a brand-new household. Closed
+            # by test id, so this works in every language.
+            for sel in ("trial-thanks-ok", "update-notice-dismiss", "policy-notice-ok"):
+                try:
+                    await p.click(f'[data-testid="{sel}"]', timeout=1500)
+                    await p.wait_for_timeout(600)
+                except Exception:
+                    pass
+        await p.goto(f"{WEB}/feed", wait_until="domcontentloaded")
+        await p.wait_for_timeout(3500)
+        await dismiss_notices()
+
         # The kids' week leads (docs/PLAY_STORE_LISTING.md, section 2): it is
         # what Family is paid for, and the first screenshot decides the install.
-        async def open_ama():
-            # The first-run tip sits over the list; then Ama's own page, the
-            # week row, her chores and the stars she has earned this week.
+        async def close_tip():
+            # The first-run tip sits over the list.
             try:
                 await p.click('[data-testid="kids-first-run-tip-got-it"]', timeout=3000)
             except Exception:
                 pass
+
+        async def open_ama():
+            # Ama's own page: the week row, her chores and the stars she has
+            # earned this week.
+            await close_tip()
             await p.click("text=Ama")
         await shot("kids", "01-kids", before=open_ama)
 
-        async def settle_feed():
-            # The trial's thank-you card sits at the foot of the feed on this
-            # seeded household. "Got it" closes it for good; the page is then
-            # loaded again so the screenshot is the feed a family lives with.
-            try:
-                await p.click('[data-testid="trial-thanks-ok"]', timeout=3000)
-                await p.goto(f"{WEB}/feed", wait_until="domcontentloaded")
-                await p.wait_for_timeout(3000)
-            except Exception:
-                pass
-        await shot("feed", "02-feed", before=settle_feed)
-        await shot("calendar", "03-calendar")
+        # Second: every child side by side. This replaced the old sixth shot,
+        # which opened a "More" tab the app no longer has.
+        await shot("kids", "02-people", before=close_tip)
+
+        await shot("feed", "03-feed", before=dismiss_notices)
+        await shot("calendar", "04-calendar")
 
         async def open_meal_planner():
             # Kitchen opens on the shopping list; switch to the meal planner,
@@ -218,17 +244,13 @@ async def main():
             # the redesign until the next time somebody needed screenshots.
             await p.click('[data-testid="kitchen-tab-meal"]')
             await p.wait_for_timeout(600)
-        await shot("kitchen", "04-kitchen", before=open_meal_planner)
+        await shot("kitchen", "05-kitchen", before=open_meal_planner)
 
         # The picker lives in each screen's own header now, so shoot it where
         # it actually is — the Feed's add is its capture bar.
         async def open_quickadd():
             await p.click('[data-testid="tab-add"]')
-        await shot("calendar", "05-quickadd", before=open_quickadd)
-
-        async def open_household():
-            await p.click('[data-testid="tab-more"]')
-        await shot("feed", "06-household", before=open_household)
+        await shot("calendar", "06-quickadd", before=open_quickadd)
 
         await br.close()
     print("DONE")
