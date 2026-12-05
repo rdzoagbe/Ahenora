@@ -55,9 +55,12 @@ with Google, notifications permission, camera scan, and the plans screen.
 
 ## Before submitting for review
 
-- [ ] **Screenshots** — required sizes: 6.7" (1290×2796) and 6.5" (1242×2688).
-      iPad shots too if you keep `supportsTablet: true` (13" 2064×2752);
-      otherwise set it to false and skip them.
+- [ ] **Screenshots** — ready in `docs/store-assets/appstore-6.9/` (1320×2868)
+      and `appstore-6.5/` (1284×2778), with `-fr` folders for French. Both are
+      sizes Apple accepts (Screenshot specifications, checked 5 December 2026);
+      smaller iPhones are scaled from them. No iPad shots: `supportsTablet` is
+      false. Screenshots can only be changed while a version is in an editable
+      state (Prepare for Submission), so a new set rides a new version.
 - [ ] **Privacy nutrition label** — nothing is used for tracking, nothing is
       sold. Declare as *Data Linked to You*, purpose *App Functionality*
       (Diagnostics: *App Functionality* too). Checked against the code on
