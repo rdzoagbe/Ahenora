@@ -37,9 +37,13 @@ STORE = sys.argv[4] if len(sys.argv) > 4 else "play"
 # exact pixel sizes for the slot you are filling, so both are generated:
 #   appstore   6.9" iPhone (16 Pro Max)   1320x2868
 #   appstore65 6.5" iPhone (11 Pro Max)   1284x2778
+#   appstore63 6.3" iPhone (16 Pro)       1206x2622   (the required slot)
 CANVAS = {"play": (1200, 2133, 0.6333),
           "appstore": (1320, 2868, 0.76),
-          "appstore65": (1284, 2778, 0.76)}
+          "appstore65": (1284, 2778, 0.76),
+          # 6.3" iPhone (16 Pro / 17). The slot App Store Connect marks
+          # REQUIRED: it refused the 6.9" files there on 2026-12-05.
+          "appstore63": (1206, 2622, 0.76)}
 if STORE not in CANVAS:
     sys.exit(f"unknown store {STORE!r}; expected one of {sorted(CANVAS)}")
 os.makedirs(OUT, exist_ok=True)

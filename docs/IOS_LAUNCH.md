@@ -55,7 +55,8 @@ with Google, notifications permission, camera scan, and the plans screen.
 
 ## Before submitting for review
 
-- [ ] **Screenshots** — ready in `docs/store-assets/appstore-6.9/` (1320×2868)
+- [ ] **Screenshots** — ready in `docs/store-assets/appstore-6.3/` (1206×2622, the
+      required slot: iPhone with Dynamic Island, medium display), `appstore-6.9/` (1320×2868)
       and `appstore-6.5/` (1284×2778), with `-fr` folders for French. Both are
       sizes Apple accepts (Screenshot specifications, checked 5 December 2026);
       smaller iPhones are scaled from them. No iPad shots: `supportsTablet` is
