@@ -116,11 +116,9 @@ def seed():
     # A few of today's jobs ticked off, so the week row and the family view
     # show a day in progress rather than a list nobody has touched.
     for member, count in ((ama, 2), (leo, 1)):
-        jobs = api("GET", f"/family/members/{member['member_id']}/jobs", None, tok)
-        jobs = jobs if isinstance(jobs, list) else jobs.get("jobs", jobs.get("items", []))
+        jobs = api("GET", f"/family/members/{member['member_id']}/jobs", None, tok)["jobs"]
         for job in jobs[:count]:
-            api("POST", f"/chores/{job.get('chore_id') or job.get('id')}/complete",
-                {"member_id": member["member_id"]}, tok)
+            api("POST", f"/chores/{job['chore_id']}/complete", {}, tok)
     # Rewards
     for title, cost, icon in c["rewards"]:
         api("POST", "/rewards", {"title": title, "cost_stars": cost, "icon": icon}, tok)

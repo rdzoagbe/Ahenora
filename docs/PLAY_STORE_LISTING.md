@@ -83,8 +83,8 @@ description above, so that copy is where the keyword work actually lands.)*
 |-------|-------------|--------|
 | App icon | 512×512 PNG | ✅ In project (`assets/images/icon.png`) — Console pulls from the build |
 | Feature graphic | 1024×500 PNG/JPG | ✅ Provided (`feature-graphic.png`) |
-| Phone screenshots | 2–8, min 320px, ratio between 16:9 and 9:16 | ⏳ Capture from the running app (see Section 7) |
-| Tablet screenshots | Optional | ✅ `docs/store-assets/screenshots-tablet/` (2880×1620, 16:9, no caption band; same files for 7-inch and 10-inch) |
+| Phone screenshots | 2–8, min 320px, ratio between 16:9 and 9:16 | ✅ `docs/store-assets/screenshots/` and `screenshots-fr/` (1200×2133); order and captions below |
+| Tablet screenshots | Optional | ✅ `docs/store-assets/screenshots-tablet/` and `screenshots-tablet-fr/` (2880×1620, 16:9, no caption band; same files for 7-inch and 10-inch) |
 
 Order screenshots by what SELLS, not by app navigation, and put a short benefit
 caption band on each. The first two do ~80% of the browse→install conversion —
