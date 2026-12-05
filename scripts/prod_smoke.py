@@ -268,16 +268,56 @@ def main():
     invite_token = res["invite"]["token"]
     ok("invite created")
 
-    # 5. The field bug: the invitee must discover the invite with NO link.
+    # 5a. An address nobody has proven is shown no invitation (security F3).
+    #
+    # Anyone can type anyone's address into the sign-up form, and whoever
+    # creates an invitation is handed its link, so since #816 an invitation is
+    # only shown once the address has been confirmed with the code from its
+    # inbox. The invitee here registered seconds ago and has confirmed
+    # nothing: it must be shown nothing. If this ever surfaces again, F3 is
+    # back and a stranger can read — and accept — someone else's invitation.
     status, res = call("GET", "/family/invites/for-me", token=token_b)
     if status != 200:
-        fail("discover invite", f"{status}: {res}")
-    tokens = [i.get("token") for i in res]
-    if invite_token not in tokens:
-        fail("discover invite", f"pending invite not surfaced: {res}")
-    ok("invite discovered without a link")
+        fail("unconfirmed address sees nothing", f"{status}: {res}")
+    tokens = [i.get("token") for i in (res if isinstance(res, list) else [])]
+    if invite_token in tokens:
+        fail("unconfirmed address sees nothing",
+             "an account that has not confirmed its address was shown the "
+             f"invitation addressed to it — security F3 is back: {res}")
+    ok("an unconfirmed address is shown no invitation")
+
+    # 5b. The field bug this journey was written for: the invite link dies in
+    # a junk folder, so the invited person must be able to DISCOVER the
+    # invitation by simply signing in — once the address is theirs.
+    #
+    # The invitee's address is at a domain that receives no mail, so it cannot
+    # enter a code. /auth/smoke-confirm lets an account under the reserved
+    # smoke pattern, and no other, mark its own address confirmed; from there
+    # this is the real path a confirmed person takes. Marking an address
+    # confirmed twice changes nothing, so the call is safe to repeat.
+    #
+    # A production that predates the endpoint answers 404: say so and carry
+    # on, so this script can be deployed before the backend that carries it.
+    status, res = call("POST", "/auth/smoke-confirm", token=token_b, retry_safe=True)
+    if status == 404:
+        ok("discover invite", "skipped: /auth/smoke-confirm is not deployed yet")
+    elif status != 200:
+        fail("confirm smoke address", f"{status}: {res}")
+    else:
+        status, res = call("GET", "/family/invites/for-me", token=token_b)
+        if status != 200:
+            fail("discover invite", f"{status}: {res}")
+        tokens = [i.get("token") for i in (res if isinstance(res, list) else [])]
+        if invite_token not in tokens:
+            fail("discover invite", f"pending invite not surfaced after confirming: {res}")
+        ok("invite discovered without a link, once the address is confirmed")
 
     # 6. Accept while signed in.
+    #
+    # Once 5b has run, this is a CONFIRMED account accepting. That an
+    # unconfirmed holder of the link can still join is no longer smoked here;
+    # it is held by tests/test_email_confirmation.py
+    # (test_the_link_holder_still_joins_the_household_but_stays_unconfirmed).
     status, res = call("POST", "/family/invite/accept", {"token": invite_token}, token=token_b)
     if status != 200 or not res.get("joined"):
         fail("accept invite", f"{status}: {res}")

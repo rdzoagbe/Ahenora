@@ -33,11 +33,15 @@ export function InviteJoinPrompt() {
   // The invitation no longer stands (used, withdrawn, expired): there is
   // nothing left to retry, so the join button goes and only "Not now" stays.
   const [gone, setGone] = useState(false);
-  const checked = useRef(false);
+  // Which confirmation state the last look at the server was made in. An
+  // unconfirmed account is told of nothing, so the look is repeated the moment
+  // the address is confirmed.
+  const checkedAs = useRef<boolean | null>(null);
+  const confirmed = user?.email_confirmed !== false;
 
   useEffect(() => {
-    if (!user || checked.current) return;
-    checked.current = true;
+    if (!user || checkedAs.current === confirmed) return;
+    checkedAs.current = confirmed;
     let cancelled = false;
 
     // Links are best-effort — they get buried in junk folders and lose their
@@ -51,6 +55,10 @@ export function InviteJoinPrompt() {
           setInviterName(first.inviter_name);
           setRelationship(first.relationship || '');
           setToken(first.token);
+          // Tell the server this one invitation was shown, over the same
+          // URL that just worked (the detail lookup below can be blocked on
+          // some devices). Best effort: it only unlocks "Add now".
+          api.invitesForMe(first.token).catch(() => undefined);
           // invitesForMe answers who and what role, not what is waiting. One
           // more lookup so this card reads the same whichever route found the
           // invitation — and it is best effort, because failing it would turn
@@ -122,7 +130,7 @@ export function InviteJoinPrompt() {
       cancelled = true;
       subscription.remove();
     };
-  }, [user]);
+  }, [user, confirmed]);
 
   const dismiss = () => {
     clearStoredInvite();

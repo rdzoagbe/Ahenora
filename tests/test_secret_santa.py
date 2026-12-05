@@ -344,5 +344,78 @@ class Derangement(unittest.TestCase):
         self.assertIsNone(server._derange(["a", "b"], {frozenset({"a", "b"})}))
 
 
+@unittest.skipUnless(HAVE, "backend deps not installed")
+class DerangementCannotFreezeTheServer(unittest.TestCase):
+    """A security scan found that a list of "keep apart" pairs with no valid
+    draw made the random search run effectively forever on the server's single
+    event loop. Every case here used to hang; each must now answer at once."""
+
+    def _fast(self, pids, excluded):
+        import time
+        t = time.monotonic()
+        out = server._derange(pids, excluded)
+        self.assertLess(time.monotonic() - t, 2.0, "the draw took too long")
+        return out
+
+    def test_someone_nobody_can_give_to_is_refused_at_once(self):
+        pids = [f"p{i}" for i in range(60)]
+        excluded = {frozenset({"p0", p}) for p in pids[1:]}
+        self.assertIsNone(self._fast(pids, excluded))
+
+    def test_a_subtle_impossible_list_is_refused_at_once(self):
+        # Everyone has someone to give to and receive from, but p0..p2 can
+        # only be handed to by two people: no perfect draw exists.
+        pids = [f"p{i}" for i in range(40)]
+        bad = {"p0", "p1", "p2"}
+        excluded = set()
+        for p in pids[3:]:
+            for b in bad:
+                excluded.add(frozenset({p, b}))
+        # Only p0..p2 can give to p0..p2, but each cannot draw itself: three
+        # givers, three receivers, fine; make it impossible by also banning
+        # p0-p1 and p0-p2 and p1-p2.
+        excluded |= {frozenset({"p0", "p1"}), frozenset({"p0", "p2"}),
+                     frozenset({"p1", "p2"})}
+        self.assertIsNone(self._fast(pids, excluded))
+
+    def test_a_hard_but_possible_list_still_gets_a_valid_draw(self):
+        pids = [f"p{i}" for i in range(60)]
+        # A ring of exclusions: each person kept apart from their next two.
+        excluded = set()
+        for i in range(60):
+            excluded.add(frozenset({pids[i], pids[(i + 1) % 60]}))
+            excluded.add(frozenset({pids[i], pids[(i + 2) % 60]}))
+        a = self._fast(pids, excluded)
+        self.assertIsNotNone(a)
+        self.assertEqual(sorted(a.values()), sorted(pids))
+        for g, r in a.items():
+            self.assertNotEqual(g, r)
+            self.assertNotIn(frozenset({g, r}), excluded)
+
+    def test_running_out_of_search_budget_falls_back_to_a_valid_draw(self):
+        pids = [f"p{i}" for i in range(12)]
+        excluded = {frozenset({"p0", "p1"}), frozenset({"p2", "p3"})}
+        old = server.DERANGE_NODE_BUDGET
+        server.DERANGE_NODE_BUDGET = 1      # force the fallback every time
+        try:
+            for _ in range(50):
+                a = server._derange(pids, excluded)
+                self.assertIsNotNone(a)
+                self.assertEqual(sorted(a.values()), sorted(pids))
+                for g, r in a.items():
+                    self.assertNotEqual(g, r)
+                    self.assertNotIn(frozenset({g, r}), excluded)
+        finally:
+            server.DERANGE_NODE_BUDGET = old
+
+    def test_a_flood_of_keep_apart_pairs_is_refused(self):
+        import pydantic
+        too_many = [["a", "b"]] * (server.MAX_SANTA_EXCLUSIONS + 1)
+        with self.assertRaises(pydantic.ValidationError):
+            server.SantaDrawIn(title="x", exclusions=too_many)
+        with self.assertRaises(pydantic.ValidationError):
+            server.SantaDrawEditIn(exclusions=too_many)
+
+
 if __name__ == "__main__":
     unittest.main()

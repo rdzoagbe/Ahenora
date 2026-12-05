@@ -71,7 +71,8 @@ class TheRungsAreStamped(unittest.TestCase):
         self.assertEqual(self.stored_invite()["opened_at"], first, "the first sight is the one that counts")
 
     def test_seeing_the_join_card_in_the_app_marks_it_opened(self):
-        keigh = {"user_id": "u_k", "family_id": "fam_other", "name": "Keigh", "email": "k@x.com"}
+        keigh = {"user_id": "u_k", "family_id": "fam_other", "name": "Keigh", "email": "k@x.com",
+                 "email_verified": True}
         asyncio.run(server.invites_for_me(user=keigh))
         self.assertIsNotNone(self.stored_invite()["opened_at"])
 

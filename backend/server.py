@@ -400,6 +400,9 @@ AUTH_FAIL_WINDOW = int(os.environ.get("AUTH_FAIL_WINDOW", "900"))  # 15 minutes
 # tried a handful of times at most, and is rate-limited per email.
 PASSWORD_RESET_TTL_MINUTES = int(os.environ.get("PASSWORD_RESET_TTL_MINUTES", "15"))
 PASSWORD_RESET_MAX_ATTEMPTS = int(os.environ.get("PASSWORD_RESET_MAX_ATTEMPTS", "5"))
+# The code that proves an email-and-password sign-up owns the inbox it typed.
+EMAIL_CONFIRM_TTL_MINUTES = 30
+EMAIL_CONFIRM_MAX_ATTEMPTS = 5
 
 
 def _auth_locked(identity: str) -> bool:
@@ -2012,6 +2015,10 @@ def public_user(user: dict) -> dict:
         # screen asks for the password when there is one, a typed confirmation
         # when there is not.
         "has_password": bool(user.get("password_hash")),
+        # Whether the address on the account is proven to be theirs. Until it
+        # is, the app asks for the emailed code and invitations addressed to
+        # this email are held back.
+        "email_confirmed": email_confirmed(user),
         # A restricted 13-17 account — the frontend routes these straight to the
         # teen view instead of the full app.
         "is_teen": bool(user.get("is_teen")),
@@ -2527,6 +2534,8 @@ def build_invite_email(to_email: str, invite_url: str, inviter_name: str, invite
 
 
 async def send_invite_email(to_email: str, invite_url: str, inviter_name: str, inviter_email: str = "", relationship: str = "") -> dict:
+    if is_reserved_test_address(to_email):
+        return dict(RESERVED_ADDRESS_SKIP)
     if not RESEND_API_KEY or not INVITE_FROM_EMAIL:
         return {
             "sent": False,
@@ -3020,14 +3029,60 @@ async def _enforce_parent_limit(database: Any, family_id: str, relationship: Opt
     named role, not a parent, and is never blocked here. The message names the
     way forward rather than just refusing.
     """
-    if _clean_invite_text(relationship):
-        return  # a named family member, not a co-parent
+    named = _clean_invite_text(relationship)
+    # "Parent" / "Co-parent" typed into the relationship box becomes the Parent
+    # role on joining (see invite_member_role), so it is a co-parent invite and
+    # counts, exactly like an empty one. Any other name is a family member.
+    if named and not _is_parent_role(named):
+        return
     if await _count_parents(database, family_id) >= MAX_PARENTS:
         raise HTTPException(
             status_code=409,
             detail="This household already has two parents. To add someone else, "
                    "invite them as a family member and give them a role.",
         )
+
+
+async def join_household(database: Any, user: dict, target_family_id: str,
+                         role: Optional[str], *, previous_family_id: Optional[str] = None,
+                         new_account: bool = False) -> None:
+    """add_user_to_family_if_needed, with the half-done join undone on failure.
+
+    Every join path points the account at the household FIRST and writes its
+    member row afterwards; when the second step is refused (an under-13 teen
+    invite, a database error) the account was left in the household with no
+    member row and, for a teen or helper, with the restriction flag already
+    set. A row-less member then read as "the owner" to the member-removal
+    route (a security scan, 2026-12). Now the join is all or nothing: a new
+    account is removed again, an existing one is put back where it was, and
+    the original error still reaches the caller."""
+    flags_before = {k: bool(user.get(k)) for k in ("is_teen", "is_helper")}
+    try:
+        await add_user_to_family_if_needed(database, user, target_family_id, role)
+    except Exception:
+        try:
+            if new_account:
+                await database["users"].delete_one({"user_id": user["user_id"]})
+            else:
+                undo: dict = {"$set": {"updated_at": utcnow()}}
+                gone = {k: "" for k, was in flags_before.items() if not was}
+                if previous_family_id:
+                    undo["$set"]["family_id"] = previous_family_id
+                    user["family_id"] = previous_family_id
+                else:
+                    # The account had no household before: it must not be left
+                    # pointing at the one it was refused.
+                    gone["family_id"] = ""
+                    user.pop("family_id", None)
+                if gone:
+                    undo["$unset"] = gone
+                    for k in gone:
+                        user.pop(k, None)
+                await database["users"].update_one({"user_id": user["user_id"]}, undo)
+        except Exception as exc:  # never hide the original failure behind the undo
+            log.error("could not undo a failed household join for %s: %s",
+                      user.get("user_id"), exc)
+        raise
 
 
 async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str,
@@ -3055,6 +3110,9 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
         # no login — so they don't appear (or count) twice.
         teen_name = (user.get("name") or "").strip().lower()
         retired_child_ids: List[str] = []
+        # Collected here, deleted only once the join is certain to succeed: the
+        # plan-limit and parent-cap refusals below used to fire AFTER the child
+        # profile (and its stars history) had already been deleted.
         async for m in database["family_members"].find({"family_id": family_id}, {"_id": 0}):
             if (m.get("role") or "").strip().lower() == "child" and not m.get("user_id") \
                and (m.get("name") or "").strip().lower() == teen_name and teen_name:
@@ -3068,10 +3126,18 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
                         status_code=400,
                         detail="That person is recorded as under 13. An account of their own "
                                "is for 13 and over.")
-                await database["family_members"].delete_one({"member_id": m["member_id"]})
                 retired_child_ids.append(m["member_id"])
     else:
         retired_child_ids = []
+
+    async def _retire_children(replacement_member_id: Optional[str]) -> None:
+        # Delete the managed child profile(s) the teen replaces and hand their
+        # place in any "whose turn?" rotation to the teen, together: a rotation
+        # left holding someone who is gone passes the turn to nobody.
+        for old in retired_child_ids:
+            await database["family_members"].delete_one({"member_id": old})
+            await _turns_without_member(database, family_id, old,
+                                        replacement=replacement_member_id)
 
     existing = await database["family_members"].find_one(
         {
@@ -3084,8 +3150,7 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
         {"_id": 0},
     )
     if existing:
-        for old in retired_child_ids:
-            await _turns_without_member(database, family_id, old, replacement=existing.get("member_id"))
+        await _retire_children(existing.get("member_id"))
         return existing
 
     # Backstop the young-people cap at accept time, the way the parent cap is
@@ -3095,7 +3160,10 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
     if is_teen_role:
         sub = await build_subscription(family_id)
         max_young = sub["limits"].get("max_children", 2)
-        if await count_young_people(database, family_id) >= max_young:
+        # The profiles this teen replaces are still stored (they are deleted
+        # only once the join is certain), but replacing a child with a teen
+        # adds nobody to the household: do not count them against the cap.
+        if await count_young_people(database, family_id) - len(retired_child_ids) >= max_young:
             raise HTTPException(
                 status_code=402,
                 detail={"error": "plan_limit", "feature": "max_children",
@@ -3128,8 +3196,7 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
     }
     await database["family_members"].insert_one(member)
     # The teen takes the child profile's place in any "whose turn?" rotation.
-    for old in retired_child_ids:
-        await _turns_without_member(database, family_id, old, replacement=member["member_id"])
+    await _retire_children(member["member_id"])
     return member
 
 
@@ -6380,6 +6447,32 @@ async def list_client_errors(user=Depends(require_user)):
 _SMOKE_EMAIL_RE = re.compile(r"^smoke-[a-z0-9\-]+@household-coo\.smoke$")
 
 
+def is_reserved_test_address(address: str) -> bool:
+    """True for the smoke test's made-up addresses, which must never be mailed.
+
+    `.smoke` is not a real top-level domain, so every message sent there
+    bounces. The production smoke test invites a fresh one on every run, and
+    each invite went out through Resend: the dashboard on 2026-11-30 was a
+    column of "Bounced" rows, one per deploy. Bounces count against the
+    sender's reputation, which is what decides whether a real family's invite
+    or password code lands in the inbox, so these are stopped here rather than
+    left to fail.
+
+    The whole domain, not only the smoke-cleanup pattern: anything at it is
+    ours and undeliverable, the fixed inviter account included.
+    """
+    return (address or "").strip().lower().endswith("@household-coo.smoke")
+
+
+# The one smoke account that is NOT thrown away: it owns the household every
+# run's invitee joins. Cleanup may erase any other smoke account in that
+# household; never this one.
+SMOKE_INVITER_EMAIL = "smoke-inviter@household-coo.smoke"
+
+RESERVED_ADDRESS_SKIP = {"sent": False, "provider": "skipped",
+                         "error": "Reserved test address; not emailed."}
+
+
 class SmokeCleanupIn(BaseModel):
     # Families this account created and abandoned (its pre-join solo family);
     # deleted only if actually empty by the time everything above is gone.
@@ -6391,6 +6484,11 @@ async def _resend_send(payload: dict) -> dict:
     """POST an email to Resend. Shared by the invite and the deletion receipt.
     The explicit User-Agent matters: Resend's Cloudflare edge 403s the default
     urllib agent before the request ever reaches the API."""
+    recipients = payload.get("to") or []
+    if isinstance(recipients, str):
+        recipients = [recipients]
+    if recipients and all(is_reserved_test_address(r) for r in recipients):
+        return dict(RESERVED_ADDRESS_SKIP)
     def _send():
         req = urllib.request.Request(
             "https://api.resend.com/emails",
@@ -6518,6 +6616,118 @@ async def send_password_reset_email(to_email: str, name: str, code: str) -> dict
     except Exception as exc:  # noqa: BLE001 — never reveal delivery outcome to caller
         log.warning("password-reset email skipped: %s", exc)
         return {"sent": False}
+
+
+def email_confirmed(user: dict) -> bool:
+    """Has this account shown it owns the address on it?
+
+    A security scan (2026-12) found that nothing ever checked: anyone could
+    sign up with someone else's address, then be shown that person's pending
+    invitations (and accept them), or sit on the address with a password so
+    that the real owner's later Google sign-in landed in an account the
+    squatter still controlled. Confirmed means one of:
+      * the sign-up code from the inbox was entered,
+      * Google or Apple vouched for the address (recorded at sign-in), or
+      * a password reset code mailed to the address was entered.
+    An account made through Google or Apple before this flag existed has no
+    field at all and a provider id, which is the same proof.
+    """
+    flag = user.get("email_verified")
+    if flag is True:
+        return True
+    return flag is None and bool(user.get("google_sub") or user.get("apple_sub"))
+
+
+async def send_email_confirmation_email(to_email: str, name: str, code: str) -> dict:
+    """The one-time code that proves a new account owns its address."""
+    if not RESEND_API_KEY or not INVITE_FROM_EMAIL or not to_email:
+        return {"sent": False}
+    safe_app = html.escape(APP_NAME)
+    safe_name = html.escape(name or "there")
+    safe_code = html.escape(code)
+    minutes = EMAIL_CONFIRM_TTL_MINUTES
+    subject = f"Your {APP_NAME} confirmation code"
+    text = (
+        f"Hi {name or 'there'},\n\n"
+        f"Your {APP_NAME} confirmation code is: {code}\n\n"
+        f"Enter it in the app to confirm this email address. It expires in {minutes} minutes.\n\n"
+        "If you did not create an account, you can ignore this email.\n"
+    )
+    html_body = f"""
+<div style="font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;background:#f4f5f2;padding:24px;">
+  <div style="max-width:520px;margin:0 auto;background:#fff;border:1px solid #e6e1da;border-radius:16px;padding:28px;">
+    <p style="color:#202323;font-size:16px;line-height:1.55;margin:0 0 14px;">Hi {safe_name},</p>
+    <p style="color:#202323;font-size:16px;line-height:1.55;margin:0 0 12px;">
+      Here is your <strong>{safe_app}</strong> confirmation code:
+    </p>
+    <p style="font-size:34px;font-weight:700;letter-spacing:8px;color:#202323;text-align:center;
+              background:#f4f5f2;border-radius:12px;padding:16px 0;margin:0 0 16px;">{safe_code}</p>
+    <p style="color:#202323;font-size:15px;line-height:1.55;margin:0 0 16px;">
+      Enter it in the app to confirm this email address. It expires in {minutes} minutes.
+    </p>
+    <p style="color:#747b7c;font-size:13px;line-height:1.5;margin:18px 0 0;">
+      If you did not create an account, you can ignore this email.
+    </p>
+  </div>
+</div>""".strip()
+    try:
+        return await _resend_send({"from": sender_as_app(INVITE_FROM_EMAIL), "to": [to_email],
+                                   "subject": subject, "text": text, "html": html_body})
+    except Exception as exc:  # noqa: BLE001 — a failed send must not break sign-up
+        log.warning("email-confirmation email skipped: %s", exc)
+        return {"sent": False}
+
+
+async def _drop_account_credentials(database, user_id: str) -> None:
+    """Everything that lets a device act as this account or hear from it:
+    sessions, pending reset codes, and the push routes (phone and browser) a
+    previous holder registered. Left alive, a squatter keeps receiving the
+    household's notifications after the owner has taken the account back."""
+    for collection in ("user_sessions", "password_resets",
+                       "notification_tokens", "web_push_subscriptions"):
+        await database[collection].delete_many({"user_id": user_id})
+
+
+async def claim_account_for_provider(database, existing: dict, provider_fields: dict) -> dict:
+    """A Google/Apple sign-in whose verified address matches an existing row.
+
+    If that row never proved it owns the address, whoever made it may be
+    someone other than the inbox's owner (pre-hijacking: sign up with a
+    stranger's address, wait for them to arrive via Google). The provider has
+    just shown the person at the keyboard IS the owner, so the row's password
+    and every session it opened are removed: they belong to whoever squatted
+    it. A row that had been confirmed keeps both.
+    """
+    sets = {**provider_fields, "email_verified": True, "updated_at": utcnow()}
+    unsets = {"email_code_hash": "", "email_code_expires_at": "", "email_code_attempts": ""}
+    squatted = bool(existing.get("password_hash")) and not email_confirmed(existing)
+    if squatted:
+        unsets["password_hash"] = ""
+    # The password goes FIRST: with sessions deleted before it, the squatter
+    # could log in once more in between and keep the new session.
+    await database["users"].update_one({"user_id": existing["user_id"]},
+                                       {"$set": sets, "$unset": unsets})
+    if squatted:
+        await _drop_account_credentials(database, existing["user_id"])
+        log.info("unconfirmed password account claimed by provider sign-in: %s", existing["user_id"])
+    claimed = {k: v for k, v in existing.items() if k not in unsets}
+    claimed.update(sets)
+    return claimed
+
+
+async def start_email_confirmation(database, user: dict) -> dict:
+    """Mint a fresh code for this account, keep only its hash, and mail it."""
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    await database["users"].update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {
+            "email_code_hash": sha256(code),
+            "email_code_expires_at": utcnow() + timedelta(minutes=EMAIL_CONFIRM_TTL_MINUTES),
+            "email_code_attempts": 0,
+        }})
+    result = await send_email_confirmation_email(user.get("email") or "", user.get("name") or "there", code)
+    await record_email_failure("email_confirmation", result)
+    return result
 
 
 # Every collection whose rows belong to a household. Purged by family_id when
@@ -6648,22 +6858,111 @@ async def smoke_cleanup(payload: Optional[SmokeCleanupIn] = Body(None), user=Dep
     # Scoped to this caller's household, which at cleanup time IS the inviter's
     # family (the invitee joined it), so this stays a small indexed read rather
     # than a scan. Matching is done in Python, not with $regex.
+    #
+    # The role rule has a hole the smoke test itself walks into: its invitee
+    # joins as "Co-parent", which IS a parent role, so a run that died after
+    # accepting was never swept. And anyone may register a smoke address, so
+    # nothing wider than the role rule may run in a household merely because
+    # the caller's address matches. The anchor is the household the persistent
+    # inviter's ACCOUNT lives in, which nobody else can make theirs: there, and
+    # only there, every smoke-addressed row except the inviter's is residue.
     family_id = user.get("family_id")
     if family_id:
+        inviter = await database["users"].find_one({"email": SMOKE_INVITER_EMAIL}, {"_id": 0})
+        in_smoke_household = bool(inviter) and inviter.get("family_id") == family_id
+
+        def _is_residue(m: dict) -> bool:
+            addr = (m.get("email") or "").strip().lower()
+            if not _SMOKE_EMAIL_RE.match(addr):
+                return False
+            if not _is_parent_role(m.get("role")):
+                return True
+            return in_smoke_household and addr != SMOKE_INVITER_EMAIL
+
         stale = [m async for m in
                  database["family_members"].find({"family_id": family_id}, {"_id": 0})
-                 if _SMOKE_EMAIL_RE.match((m.get("email") or "").strip().lower())
-                 and not _is_parent_role(m.get("role"))]
+                 if _is_residue(m)]
         for m in stale:
             await database["family_members"].delete_many({"member_id": m["member_id"]})
             await _purge_smoke_account(
                 database, m.get("user_id"), (m.get("email") or "").strip().lower())
+
+        # A run that dies BETWEEN inviting and accepting leaves a different kind
+        # of residue, which the sweep above cannot see: the invitee never joined,
+        # so it has no member row here. What it leaves in this household is the
+        # pending invitation, and somewhere else a whole account in a household
+        # of its own. (3 December 2026: the journey stopped at "discover invite"
+        # and left exactly that.) The invitation is the thread to pull: a
+        # pending one in the smoke household, addressed to a smoke address, is
+        # residue, and so is the account at that address.
+        #
+        # ONLY in the smoke household. An invitation is something any household
+        # can write, to any address: were this to run wherever the caller lives,
+        # a stranger could register a smoke address, invite the inviter's from a
+        # household of their own, and have this erase the one account the whole
+        # check depends on. The inviter's own address is refused outright as
+        # well, and so is any account already living here, which the member
+        # sweep above has dealt with.
+        stale_invites = []
+        if in_smoke_household:
+            stale_invites = [i async for i in
+                             database["family_invites"].find({"family_id": family_id}, {"_id": 0})
+                             if i.get("status") == "pending"
+                             and _SMOKE_EMAIL_RE.match((i.get("email") or "").strip().lower())]
+        for inv in stale_invites:
+            addr = (inv.get("email") or "").strip().lower()
+            if addr == SMOKE_INVITER_EMAIL:
+                continue
+            orphan = await database["users"].find_one({"email": addr}, {"_id": 0})
+            if orphan and orphan.get("family_id") == family_id:
+                continue
+            orphan_id = orphan.get("user_id") if orphan else None
+            orphan_family = orphan.get("family_id") if orphan else None
+            if orphan_id:
+                await database["family_members"].delete_many({"user_id": orphan_id})
+            await _purge_smoke_account(database, orphan_id, addr)
+            if orphan_family:
+                remaining = await database["family_members"].find_one(
+                    {"family_id": orphan_family}, {"_id": 0})
+                if remaining is None:
+                    await database["families"].delete_many({"family_id": orphan_family})
 
     for fid in ((payload.family_ids if payload else None) or [])[:5]:
         remaining = await database["family_members"].find_one({"family_id": fid}, {"_id": 0})
         if remaining is None:
             await database["families"].delete_many({"family_id": fid})
     return {"ok": True}
+
+
+@app.post("/api/auth/smoke-confirm")
+async def smoke_confirm(user=Depends(require_user)):
+    """A smoke-test account marks its own made-up address as confirmed.
+
+    Since sign-up started proving addresses, an invitation is only shown to an
+    account that entered the code mailed to it. The production smoke test's
+    invitee lives at `@household-coo.smoke`, which is not a real domain and is
+    never mailed, so it could never enter a code — and the check this journey
+    was written for, "the invited person finds the invitation with no link",
+    could no longer be made against production at all.
+
+    This is the same narrow door as the cleanup above. Only an address under
+    the reserved pattern can use it, and `.smoke` is not a real domain, so no
+    such address is anybody's inbox. Anyone may REGISTER one, and that is fine:
+    confirming it unlocks exactly one thing, invitations addressed to that same
+    made-up address, which only someone who chose to invite it can have sent.
+    It reaches no real account and no real household. A real address, whatever
+    its owner types, is refused.
+    """
+    database = get_db()
+    email = (user.get("email") or "").strip().lower()
+    if not _SMOKE_EMAIL_RE.match(email):
+        raise HTTPException(status_code=403, detail="Not a smoke-test account")
+    await database["users"].update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {"email_verified": True, "updated_at": utcnow()},
+         "$unset": {"email_code_hash": "", "email_code_expires_at": "", "email_code_attempts": ""}})
+    fresh = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
+    return {"ok": True, "user": public_user(fresh or user)}
 
 
 class DeleteAccountIn(BaseModel):
@@ -7146,6 +7445,10 @@ async def exchange_session(payload: SessionIn):
         target_family_id = invite["family_id"]
 
     user = await database["users"].find_one({"google_sub": google_sub}, {"_id": 0})
+    if (user and email_verified and email and user.get("email_verified") is not True
+            and (user.get("email") or "").strip().lower() == email):
+        # The provider vouched for this very address just now.
+        user = await claim_account_for_provider(database, user, {})
 
     if not user and email and email_verified:
         # Never mint a second row for an inbox that already has an account (an
@@ -7157,13 +7460,9 @@ async def exchange_session(payload: SessionIn):
         existing = await database["users"].find_one(
             {"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}, {"_id": 0})
         if existing:
-            await database["users"].update_one(
-                {"user_id": existing["user_id"]},
-                {"$set": {"google_sub": google_sub, "email": email,
-                          "picture": existing.get("picture") or picture,
-                          "updated_at": utcnow()}})
-            user = {**existing, "google_sub": google_sub, "email": email,
-                    "picture": existing.get("picture") or picture}
+            user = await claim_account_for_provider(database, existing, {
+                "google_sub": google_sub, "email": email,
+                "picture": existing.get("picture") or picture})
 
     if not user:
         family_id = target_family_id or new_id("family")
@@ -7214,7 +7513,8 @@ async def exchange_session(payload: SessionIn):
                 "created_at": utcnow(),
             })
         else:
-            await add_user_to_family_if_needed(database, user, target_family_id, invite_member_role(invite))
+            await join_household(database, user, target_family_id,
+                                 invite_member_role(invite), new_account=True)
     else:
         updates = {
             "email": email,
@@ -7233,7 +7533,8 @@ async def exchange_session(payload: SessionIn):
         user = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
 
         if target_family_id:
-            await add_user_to_family_if_needed(database, user, target_family_id, invite_member_role(invite))
+            await join_household(database, user, target_family_id,
+                                 invite_member_role(invite), previous_family_id=old_family_id)
             await _bring_children_along(database, old_family_id, target_family_id)
 
     if invite:
@@ -7343,6 +7644,10 @@ async def exchange_apple_session(payload: AppleSessionIn):
         target_family_id = invite["family_id"]
 
     user = await database["users"].find_one({"apple_sub": apple_sub}, {"_id": 0})
+    if (user and email_verified and email and user.get("email_verified") is not True
+            and (user.get("email") or "").strip().lower() == email):
+        # The provider vouched for this very address just now.
+        user = await claim_account_for_provider(database, user, {})
 
     if not user and email and email_verified:
         # Same rule as Google: never mint a second row for an inbox that already
@@ -7350,10 +7655,7 @@ async def exchange_apple_session(payload: AppleSessionIn):
         # who later taps "Sign in with Apple" lands in their own household.
         existing = await database["users"].find_one({"email": email}, {"_id": 0})
         if existing:
-            await database["users"].update_one(
-                {"user_id": existing["user_id"]},
-                {"$set": {"apple_sub": apple_sub, "updated_at": utcnow()}})
-            user = {**existing, "apple_sub": apple_sub}
+            user = await claim_account_for_provider(database, existing, {"apple_sub": apple_sub})
 
     if not user:
         family_id = target_family_id or new_id("family")
@@ -7361,6 +7663,7 @@ async def exchange_apple_session(payload: AppleSessionIn):
             "user_id": new_id("user"),
             "apple_sub": apple_sub,
             "email": email,
+            "email_verified": email_verified,
             "name": name,
             "picture": None,
             "family_id": family_id,
@@ -7373,8 +7676,8 @@ async def exchange_apple_session(payload: AppleSessionIn):
         if not target_family_id:
             await _seed_new_family(database, user, family_id, email, name)
         else:
-            await add_user_to_family_if_needed(database, user, target_family_id,
-                                               invite_member_role(invite))
+            await join_household(database, user, target_family_id,
+                                 invite_member_role(invite), new_account=True)
     else:
         # Never blank a stored name: Apple only sends it the first time.
         updates = {"updated_at": utcnow()}
@@ -7388,8 +7691,8 @@ async def exchange_apple_session(payload: AppleSessionIn):
         await database["users"].update_one({"user_id": user["user_id"]}, {"$set": updates})
         user = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
         if target_family_id:
-            await add_user_to_family_if_needed(database, user, target_family_id,
-                                               invite_member_role(invite))
+            await join_household(database, user, target_family_id,
+                                 invite_member_role(invite), previous_family_id=old_family_id)
             await _bring_children_along(database, old_family_id, target_family_id)
 
     if invite:
@@ -7542,7 +7845,8 @@ async def _accept_invite_for_user(database, user: dict, invite: Optional[dict], 
             {"$set": {"family_id": target_family_id, "updated_at": utcnow()}},
         )
         user = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
-        await add_user_to_family_if_needed(database, user, target_family_id, invite_member_role(invite))
+        await join_household(database, user, target_family_id,
+                             invite_member_role(invite), previous_family_id=old_family_id)
         await _bring_children_along(database, old_family_id, target_family_id)
         await log_activity(database, {"family_id": target_family_id,
                                       "user_id": user["user_id"],
@@ -7621,9 +7925,14 @@ async def register_email(payload: EmailRegisterIn):
     invite, target_family_id = await _resolve_invite(database, payload.invite_token, email)
 
     family_id = target_family_id or new_id("family")
+    # Always unconfirmed until the emailed code is entered. Arriving with an
+    # invitation link addressed to this email proves nothing: whoever creates
+    # an invitation is handed its link, so an attacker could invite a victim's
+    # address themselves and register with it (found in review).
     user = {
         "user_id": new_id("user"),
         "email": email,
+        "email_verified": False,
         "name": name,
         "picture": None,
         "password_hash": await run_in_threadpool(hash_password, password),
@@ -7638,7 +7947,8 @@ async def register_email(payload: EmailRegisterIn):
     if not target_family_id:
         await _seed_new_family(database, user, family_id, email, name)
     else:
-        await add_user_to_family_if_needed(database, user, target_family_id, invite_member_role(invite))
+        await join_household(database, user, target_family_id,
+                             invite_member_role(invite), new_account=True)
 
     if invite:
         await database["family_invites"].update_one(
@@ -7653,8 +7963,63 @@ async def register_email(payload: EmailRegisterIn):
         )
         await notify_invite_accepted(database, invite, name or email)
 
+    await start_email_confirmation(database, user)
+
     raw_session = await _issue_session(database, user["user_id"])
     return {"user": public_user(user), "session_token": raw_session}
+
+
+class ConfirmEmailIn(BaseModel):
+    code: Optional[str] = None
+
+
+@app.post("/api/auth/email/send-code")
+async def send_email_confirmation_code(user=Depends(require_user), database=Depends(get_db)):
+    """Mail (or re-mail) the confirmation code to the signed-in account."""
+    if email_confirmed(user):
+        return {"ok": True, "already_confirmed": True}
+    identity = f"email-code-send:{user['user_id']}"
+    if _auth_locked(identity):
+        raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
+    _auth_record_fail(identity)
+    result = await start_email_confirmation(database, user)
+    # `sent` is what actually happened (a provider rejection or timeout is
+    # not "mail is not configured"), so the app never promises a code that
+    # was not sent.
+    return {"ok": True, "sent": bool(isinstance(result, dict) and result.get("sent")),
+            "email_configured": bool(RESEND_API_KEY and INVITE_FROM_EMAIL)}
+
+
+@app.post("/api/auth/email/confirm")
+async def confirm_email_code(payload: ConfirmEmailIn, user=Depends(require_user),
+                             database=Depends(get_db)):
+    """Check the emailed code; a right one marks the address as theirs."""
+    if email_confirmed(user):
+        return {"ok": True, "user": public_user(user)}
+    identity = f"email-code-verify:{user['user_id']}"
+    if _auth_locked(identity):
+        raise HTTPException(status_code=429, detail="Too many attempts. Please try again later.")
+    code = (payload.code or "").strip()
+    row = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0}) or {}
+    expires = _coerce_dt(row.get("email_code_expires_at"))
+    bad = "That code is incorrect or has expired. Ask for a new one."
+    if not row.get("email_code_hash") or not code or expires is None or expires < utcnow():
+        _auth_record_fail(identity)
+        raise HTTPException(status_code=400, detail=bad)
+    if int(row.get("email_code_attempts", 0)) >= EMAIL_CONFIRM_MAX_ATTEMPTS:
+        raise HTTPException(status_code=400, detail=bad)
+    if not secrets.compare_digest(row["email_code_hash"], sha256(code)):
+        await database["users"].update_one(
+            {"user_id": user["user_id"]}, {"$inc": {"email_code_attempts": 1}})
+        _auth_record_fail(identity)
+        raise HTTPException(status_code=400, detail=bad)
+    await database["users"].update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {"email_verified": True, "updated_at": utcnow()},
+         "$unset": {"email_code_hash": "", "email_code_expires_at": "", "email_code_attempts": ""}})
+    _auth_clear(identity)
+    fresh = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
+    return {"ok": True, "user": public_user(fresh or user)}
 
 
 @app.post("/api/auth/login")
@@ -7707,9 +8072,22 @@ async def login_email(payload: EmailLoginIn):
     # clicking an invite link could never join the inviting family.
     # Same semantics as Google sign-in and registration now.
     invite, target_family_id = await _resolve_invite(database, payload.invite_token, email)
+    verified_hash = user.get("password_hash")
     user, _ = await _accept_invite_for_user(database, user, invite, target_family_id)
 
     raw_session = await _issue_session(database, user["user_id"])
+    # The password was checked a moment ago, and the account may have changed
+    # hands since: a provider sign-in by the real owner removes an unconfirmed
+    # account's password and then its sessions. A login that was already past
+    # the password check when that ran would otherwise keep the session it is
+    # about to be given. Look again now that the session exists, and take it
+    # back if the password it was issued against is gone.
+    current = await database["users"].find_one(
+        {"user_id": user["user_id"]}, {"_id": 0, "password_hash": 1})
+    if not current or current.get("password_hash") != verified_hash:
+        await database["user_sessions"].delete_many({"token_hash": sha256(raw_session)})
+        _auth_record_fail(identity)
+        raise HTTPException(status_code=401, detail="Incorrect email or password")
     return {"user": public_user(user), "session_token": raw_session}
 
 
@@ -7758,9 +8136,19 @@ async def change_password(payload: ChangePasswordIn, user=Depends(require_user),
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
     if await run_in_threadpool(verify_password, new_password, stored):
         raise HTTPException(status_code=400, detail="New password must be different from the current one")
-    await database["users"].update_one(
-        {"user_id": user["user_id"]},
-        {"$set": {"password_hash": await run_in_threadpool(hash_password, new_password), "updated_at": utcnow()}})
+    new_hash = await run_in_threadpool(hash_password, new_password)
+    # The write only lands if the credential is still the one just proven. Both
+    # checks above awaited a thread, and in that gap the real owner may have
+    # claimed this address through Google or Apple, which wipes the password: an
+    # unconditional write here would put the squatter's password straight back
+    # on the account the owner just took.
+    changed = await database["users"].update_one(
+        {"user_id": user["user_id"], "password_hash": stored},
+        {"$set": {"password_hash": new_hash, "updated_at": utcnow()}})
+    if not getattr(changed, "matched_count", 1):
+        raise HTTPException(
+            status_code=409,
+            detail="This account's sign-in changed while you were updating it. Please sign in again.")
 
     # Changing your password is how a person locks out a device they no longer
     # control — a sold laptop, an ex-partner's tablet. Only the forgotten-password
@@ -7967,10 +8355,18 @@ async def reset_password(payload: ResetPasswordIn):
 
     await database["users"].update_one(
         {"user_id": user["user_id"]},
-        {"$set": {"password_hash": await run_in_threadpool(hash_password, new_password), "updated_at": utcnow()}})
+        {"$set": {"password_hash": await run_in_threadpool(hash_password, new_password),
+                  # The reset code was mailed to this address: the same proof
+                  # the sign-up code is.
+                  "email_verified": True, "updated_at": utcnow()}})
     # The code is spent, and every session opened before the reset is now stale.
-    await database["password_resets"].delete_many({"user_id": user["user_id"]})
-    await database["user_sessions"].delete_many({"user_id": user["user_id"]})
+    if email_confirmed(user):
+        await database["password_resets"].delete_many({"user_id": user["user_id"]})
+        await database["user_sessions"].delete_many({"user_id": user["user_id"]})
+    else:
+        # The account never proved its address: whoever made it may have been
+        # a squatter, whose devices must stop hearing from the household too.
+        await _drop_account_credentials(database, user["user_id"])
     _auth_clear(identity)
     _auth_clear(f"login:{email}")
 
@@ -8369,6 +8765,15 @@ async def delete_family_member(member_id: str, user=Depends(require_full_member)
         # removing, which does have a row, cannot be. Skip the founder and
         # last-parent guards for them: removing a co-parent still leaves the
         # owner in place.
+        #
+        # That reading is only safe while "no row" can ONLY mean the owner. It
+        # used to mean more: every join moved the account into the household
+        # first and wrote its row second, so a join the second step refused
+        # (the two-parent backstop, an under-13 teen invite) left a stranger in
+        # the household with no row, and that stranger could remove the real
+        # parents. join_household now makes the join all-or-nothing, and
+        # _enforce_parent_limit counts a typed "Parent" invite, so the state
+        # can no longer be produced.
         requester_is_rowless_owner = not remover.get("member_id")
         if not requester_is_rowless_owner:
             if founder and member["member_id"] == founder.get("member_id"):
@@ -9575,7 +9980,11 @@ async def family_invite(payload: InviteIn, user=Depends(require_full_member)):
     # If this address already belongs to an account, tell that person inside
     # the app too — invitation emails are where invitations go to die.
     invited_user = await database["users"].find_one({"email": email}, {"_id": 0})
-    if invited_user and invited_user.get("family_id") != user["family_id"]:
+    # Only to an account that has proven the address: the push carries the
+    # invitation's token, and an unconfirmed holder of someone else's address
+    # must not be handed it.
+    if (invited_user and invited_user.get("family_id") != user["family_id"]
+            and email_confirmed(invited_user)):
         lang = invited_user.get("language") or "en"
         L = PUSH_I18N.get(lang, PUSH_I18N["en"])
         await send_push_to_user(
@@ -9740,6 +10149,7 @@ async def stranded_invites(user=Depends(require_user)):
 async def invites_for_me(
     redeem: Optional[str] = None,
     x_redeem: Optional[str] = Header(None, alias="X-Redeem"),
+    x_seen: Optional[str] = Header(None, alias="X-Seen"),
     user=Depends(require_user),
 ):
     """Pending invites addressed to the signed-in user's own email.
@@ -9764,9 +10174,14 @@ async def invites_for_me(
         return await _accept_invite_request(redeem_token, user)
     database = get_db()
     email = (user.get("email") or "").strip().lower()
-    if not email:
+    # An address nobody has proven is not a mailbox this account owns: anyone
+    # can type anyone's address into the sign-up form. Invitations addressed
+    # to it wait until the code from that inbox has been entered (found by the
+    # security scan of 2026-12: F3, invitations readable by a stranger).
+    if not email or not email_confirmed(user):
         return []
 
+    seen_token = x_seen if isinstance(x_seen, str) and x_seen else None
     rows = []
     cursor = database["family_invites"].find(
         {"email": email, "status": "pending"},
@@ -9780,6 +10195,13 @@ async def invites_for_me(
             continue
         # Seen in the app counts as opened: the join card is the invitation.
         await _mark_invite_opened(database, item)
+        # Listing is NOT seeing: the app shows only the first invitation of
+        # this list. A sighting is recorded for ONE invitation, either when
+        # it is fetched for display (family_invite_lookup) or, for a device
+        # that blocks that URL, when the app names the invitation it actually
+        # showed in the X-Seen header of this same unblocked request.
+        if seen_token and item.get("token") == seen_token:
+            await _mark_invite_seen_by(database, item, user.get("user_id"))
         inviter = await database["users"].find_one(
             {"user_id": item.get("created_by_user_id")},
             {"_id": 0},
@@ -11558,6 +11980,14 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
         raise HTTPException(status_code=404, detail="Invite not found")
     if invite.get("status") == "accepted":
         raise HTTPException(status_code=409, detail="Invite has already been accepted")
+    # Pending and unexpired, like every other way in. This route checked
+    # neither, so a stale sighting could unlock an invitation long dead
+    # (found in review of the F2 fix).
+    if invite.get("status") != "pending":
+        raise HTTPException(status_code=409, detail="This invite is no longer pending")
+    expires_at = ensure_aware_utc(invite.get("expires_at"))
+    if expires_at and _expired(expires_at):
+        raise HTTPException(status_code=410, detail="Invite has expired")
     email = (invite.get("email") or "").strip().lower()
     if not email:
         raise HTTPException(status_code=400, detail="This invite has no email address")
@@ -11569,6 +11999,28 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
         )
     if invitee.get("family_id") == user["family_id"]:
         raise HTTPException(status_code=409, detail="They are already in your household")
+    # An account that has not proven it owns this address is not "them".
+    if not email_confirmed(invitee):
+        raise HTTPException(
+            status_code=409,
+            detail="They have not confirmed their email yet. "
+                   "Ask them to open Ahenora and enter the code we emailed, then try again.",
+        )
+    # The invited person has to have seen the invitation in their OWN app.
+    #
+    # Without this, any parent could name any registered email and pull that
+    # account into their household (as a teen or a helper if they chose, and
+    # with the account's children) without the person ever knowing: a
+    # forced join, found by the security scan of 2026-12-01 (F2). This button
+    # exists for an invitee whose phone can READ the invitation but cannot
+    # deliver the acceptance, and reading is exactly what records this, so
+    # that family keeps its way through and nobody else gets one.
+    if invite.get("seen_by_user_id") != invitee.get("user_id"):
+        raise HTTPException(
+            status_code=409,
+            detail="They have not seen the invitation in their app yet. "
+                   "Ask them to open Ahenora, then try again.",
+        )
     fresh, joined = await _accept_invite_for_user(
         database, invitee, invite, user["family_id"]
     )
@@ -11588,7 +12040,7 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
 
 
 @app.get("/api/family/invite/{token}")
-async def family_invite_lookup(token: str):
+async def family_invite_lookup(token: str, authorization: str = Header(default="")):
     database = get_db()
     invite = await database["family_invites"].find_one({"token": token}, {"_id": 0})
     if not invite:
@@ -11613,6 +12065,7 @@ async def family_invite_lookup(token: str):
                 "expires_at": None, "handover": None, "household": None}
 
     await _mark_invite_opened(database, invite)
+    await _note_invite_seen_by_session(database, invite, authorization)
 
     # What is waiting on the other side of the link. An invitation that shows
     # only who sent it asks somebody to sign up for an unknown; showing the
@@ -11676,6 +12129,42 @@ async def _mark_invite_opened(database, invite: dict) -> None:
         {"invite_id": invite["invite_id"], "opened_at": None},
         {"$set": {"opened_at": now}})
     invite["opened_at"] = now
+
+
+async def _note_invite_seen_by_session(database, invite: dict, authorization) -> None:
+    """Stamp "seen" when the invited person's own signed-in app fetches this
+    invitation to show it. A link opened with no session, or by an account
+    whose email is not the invited address, never stamps anything. Read-only
+    session check: it neither renews the session nor counts as activity."""
+    if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
+        return
+    token = authorization.replace("Bearer ", "", 1).strip()
+    session = await database["user_sessions"].find_one(
+        {"token_hash": sha256(token), "expires_at": {"$gt": utcnow()}}, {"_id": 0})
+    if not session or session.get("kind") == "child":
+        return
+    user = await database["users"].find_one({"user_id": session["user_id"]}, {"_id": 0})
+    if not user or user.get("is_teen") or not email_confirmed(user):
+        return
+    invited = (invite.get("email") or "").strip().lower()
+    if not invited or (user.get("email") or "").strip().lower() != invited:
+        return
+    await _mark_invite_seen_by(database, invite, user.get("user_id"))
+
+
+async def _mark_invite_seen_by(database, invite: dict, user_id: Optional[str]) -> None:
+    """Remember that THIS signed-in account was shown the invitation.
+
+    Written only from the authenticated "invites for me" read, where the
+    caller is the account that owns the invited address. A link followed by
+    a stranger never writes it.
+    """
+    if not invite or not user_id or invite.get("seen_by_user_id") == user_id:
+        return
+    await database["family_invites"].update_one(
+        {"invite_id": invite["invite_id"]},
+        {"$set": {"seen_by_user_id": user_id, "seen_at": utcnow()}})
+    invite["seen_by_user_id"] = user_id
 
 
 class InviteAcceptIn(BaseModel):
@@ -19544,6 +20033,11 @@ def _clean_contact(contact: Optional[str]) -> Optional[str]:
     return kept[:24] or None
 
 
+# Most "keep apart" pairs a draw will take: 60 people have 1,770 distinct
+# pairs, so more than this can only be repeats or garbage.
+MAX_SANTA_EXCLUSIONS = 2000
+
+
 class SantaParticipantIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     # A household member the participant maps to (so they reveal in-app and are
@@ -19563,7 +20057,7 @@ class SantaDrawIn(BaseModel):
     participants: List[SantaParticipantIn] = Field(default_factory=list)
     # Symmetric "keep apart" pairs, as pairs of participant names. Names are the
     # stable handle the client has before pids exist; resolved to pids on save.
-    exclusions: List[List[str]] = Field(default_factory=list)
+    exclusions: List[List[str]] = Field(default_factory=list, max_length=MAX_SANTA_EXCLUSIONS)
 
 
 # Editing is the same shape; every field optional so only what's sent changes.
@@ -19572,11 +20066,52 @@ class SantaDrawEditIn(BaseModel):
     budget: Optional[float] = Field(default=None, ge=0, le=1_000_000)
     draw_by: Optional[str] = Field(default=None, max_length=40)
     participants: Optional[List[SantaParticipantIn]] = None
-    exclusions: Optional[List[List[str]]] = None
+    exclusions: Optional[List[List[str]]] = Field(default=None, max_length=MAX_SANTA_EXCLUSIONS)
     clear_budget: bool = False
 
 
 MAX_SANTA_PARTICIPANTS = 60
+
+
+def _derange_matching(pids: List[str], excluded: set) -> Optional[dict]:
+    """A valid assignment found by bipartite matching, or None if none exists.
+
+    Polynomial (Kuhn's augmenting paths, O(n * edges): a few hundred
+    thousand steps at 60 people), so it is a safe answer to "is any draw
+    possible at all?" and a safe fallback when the random search below runs
+    out of budget. Givers and receivers are shuffled so the result still
+    varies."""
+    givers = pids[:]
+    random.shuffle(givers)
+    options = {}
+    for g in givers:
+        opts = [r for r in pids if r != g and frozenset({g, r}) not in excluded]
+        random.shuffle(opts)
+        options[g] = opts
+        if not opts:
+            return None
+    owner: dict = {}                      # receiver -> giver
+
+    def augment(g: str, seen: set) -> bool:
+        for r in options[g]:
+            if r in seen:
+                continue
+            seen.add(r)
+            if r not in owner or augment(owner[r], seen):
+                owner[r] = g
+                return True
+        return False
+
+    for g in givers:
+        if not augment(g, set()):
+            return None
+    return {g: r for r, g in owner.items()}
+
+
+# How many placements the random search may try before it hands over to the
+# matching. Plenty for any real family (it finishes in a handful), and a hard
+# ceiling for a hostile or unlucky list of "keep apart" pairs.
+DERANGE_NODE_BUDGET = 20000
 
 
 def _derange(pids: List[str], excluded: set) -> Optional[dict]:
@@ -19584,30 +20119,43 @@ def _derange(pids: List[str], excluded: set) -> Optional[dict]:
 
     Returns {giver_pid: receiver_pid} where every giver gives once, every
     receiver receives once, no one draws themselves, and no `excluded`
-    frozenset({a, b}) pair is matched (in either direction). Randomised
-    backtracking: it tries random receivers and backs out of dead ends, so it
-    both finds a valid draw whenever one exists AND varies the result run to
-    run. Family draws are tiny (well under a hundred people), so the search is
-    effectively instant."""
+    frozenset({a, b}) pair is matched (in either direction).
+
+    First the matching answers whether ANY draw exists, in polynomial time.
+    (Backtracking alone can run for an astronomically long time on a list that
+    has no valid draw, and it runs on the server's only event loop: a security
+    scan found one request could freeze every household.) Then a randomised
+    backtracking search, capped at DERANGE_NODE_BUDGET placements, varies the
+    result run to run; if it ever runs out of budget the matching result is
+    used, so a valid draw is always returned when one exists, quickly."""
     n = len(pids)
     if n < 2:
+        return None
+    fallback = _derange_matching(pids, excluded)
+    if fallback is None:
         return None
     givers = pids[:]
     random.shuffle(givers)
     used: set = set()
     assignment: dict = {}
+    nodes = 0
+
+    class _OutOfBudget(Exception):
+        pass
 
     def bad(g: str, r: str) -> bool:
         return g == r or frozenset({g, r}) in excluded
 
     def bt(i: int) -> bool:
+        nonlocal nodes
         if i == len(givers):
             return True
+        nodes += 1
+        if nodes > DERANGE_NODE_BUDGET:
+            raise _OutOfBudget()
         g = givers[i]
         candidates = [r for r in pids if r not in used and not bad(g, r)]
         random.shuffle(candidates)
-        # Most-constrained-first would be faster, but for these sizes plain
-        # randomised order is instant and keeps draws varied.
         for r in candidates:
             assignment[g] = r
             used.add(r)
@@ -19617,7 +20165,12 @@ def _derange(pids: List[str], excluded: set) -> Optional[dict]:
             del assignment[g]
         return False
 
-    return assignment if bt(0) else None
+    try:
+        if bt(0):
+            return assignment
+    except _OutOfBudget:
+        pass
+    return fallback
 
 
 async def _build_participants(database, family_id: str, items: List[SantaParticipantIn]) -> list:
