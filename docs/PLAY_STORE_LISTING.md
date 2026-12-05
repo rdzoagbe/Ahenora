@@ -84,7 +84,7 @@ description above, so that copy is where the keyword work actually lands.)*
 | App icon | 512×512 PNG | ✅ In project (`assets/images/icon.png`) — Console pulls from the build |
 | Feature graphic | 1024×500 PNG/JPG | ✅ Provided (`feature-graphic.png`) |
 | Phone screenshots | 2–8, min 320px, ratio between 16:9 and 9:16 | ⏳ Capture from the running app (see Section 7) |
-| Tablet screenshots | Optional | Skip unless you support tablets |
+| Tablet screenshots | Optional | ✅ `docs/store-assets/screenshots-tablet/` (2880×1620, 16:9, no caption band; same files for 7-inch and 10-inch) |
 
 Order screenshots by what SELLS, not by app navigation, and put a short benefit
 caption band on each. The first two do ~80% of the browse→install conversion —
@@ -94,11 +94,14 @@ Since 2026-10-18 the kids' week leads, because it is what Family is paid for
 and the first two screenshots decide the install:
 
 1. Kids' chores + stars — caption: "Chores kids want to finish"
-2. Feed / "today" view — caption: "The whole family's day, sorted"
-3. Shared calendar — caption: "One shared family calendar"
-4. Meal planner — caption: "The week's meals, planned in minutes"
-5. Quick add — caption: "Capture anything in a single tap"
-6. Household — caption: "Everything a household needs"
+2. Our family, every child side by side — caption: "Every child's week, at a glance"
+3. Feed / "today" view — caption: "The whole family's day, sorted"
+4. Shared calendar — caption: "One shared family calendar"
+5. Meal planner — caption: "The week's meals, planned in minutes"
+6. Quick add — caption: "Capture anything in a single tap"
+
+(The old sixth shot, "Everything a household needs", opened a "More" tab the
+app no longer has; the family view took its place on 2026-12-05.)
 
 The capture script (`scripts/store_capture.py`) and the framing script
 (`scripts/frame_store.py`) number the shots in this order; re-run both before
