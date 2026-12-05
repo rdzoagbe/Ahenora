@@ -114,6 +114,22 @@
       "zod": "^4.6.6"
     },
     "terser": "^5.51.4",
-    "ws@7": "^7.5.14"
+    "ws@7": "^7.5.14",
+    "glob": {
+      ".": "^14.0.7",
+      "minimatch": "^11.0.10"
+    },
+    "test-exclude@7": {
+      "minimatch": "^11.0.10"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.10"
+    },
+    "@expo/fingerprint": {
+      "minimatch": "^11.0.10"
+    },
+    "test-exclude@6": {
+      "glob": "^7.2.3"
+    }
   }
 }
