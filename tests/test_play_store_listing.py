@@ -56,6 +56,27 @@ def fields():
     return out
 
 
+# The French listing sits in the same doc under French labels, so the English
+# parser above never sees it and the two cannot shadow each other.
+FRENCH = {
+    "Nom de l'application": 30,
+    "Description courte": 80,
+    "Description complète": 4000,
+}
+
+
+def french_fields():
+    with open(DOC, encoding="utf-8") as fh:
+        text = fh.read()
+    out = {}
+    for match in re.finditer(
+        r"\*\*(Nom de l'application|Description courte|Description complète)\*\*.*?```\n(.*?)```",
+        text, re.S,
+    ):
+        out.setdefault(match.group(1), match.group(2).strip())
+    return out
+
+
 class PlayListing(unittest.TestCase):
     def test_the_fields_are_actually_found(self):
         # Guards the parser: an empty dict would pass every length check below
@@ -77,6 +98,19 @@ class PlayListing(unittest.TestCase):
         name = fields()["App name"]
         self.assertIn(BRAND, name)
         self.assertGreater(len(name.split()), 1, "title is the brand and nothing else")
+
+    def test_the_french_listing_fits_too(self):
+        # Pasted into Play Console's French (France) tab. Same limits, and the
+        # same silent truncation when one runs long.
+        found = french_fields()
+        self.assertEqual(sorted(found), sorted(FRENCH))
+        for name, value in found.items():
+            with self.subTest(field=name):
+                self.assertGreater(len(value), 10)
+                self.assertLessEqual(
+                    len(value), FRENCH[name],
+                    f"{name} is {len(value)} chars; Google truncates at {FRENCH[name]}")
+        self.assertIn(BRAND, found["Nom de l'application"])
 
     def test_no_listing_still_carries_a_retired_brand(self):
         # Across every listing doc, not just this one: the file that shipped
