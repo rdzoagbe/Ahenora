@@ -127,6 +127,9 @@
     },
     "@expo/fingerprint": {
       "minimatch": "^11.0.10"
+    },
+    "test-exclude@6": {
+      "glob": "^7.2.3"
     }
   }
 }
