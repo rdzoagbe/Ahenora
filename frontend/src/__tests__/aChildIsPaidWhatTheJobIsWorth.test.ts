@@ -96,6 +96,10 @@ describe('kid mode ends only when the session is gone', () => {
     expect(kid).toContain('testID="kid-load-retry"');
     // A reload that fails after a tap, with the list already on screen.
     expect(kid).toContain('testID="kid-reload-retry"');
+    // A cold start loads twice; the second 401 finds kid mode already ended
+    // and must still leave the screen, not spin (live check, 2026-12-06).
+    expect(kid).not.toContain('if (await kidMode.leave())');
+    expect(kid).toMatch(/await kidMode\.leave\(\);\s*backToParent\(\);\s*router\.replace\('\/\(tabs\)\/feed'\);/);
   });
   it('says so in every language', () => {
     (Object.keys(TRANSLATIONS) as (keyof typeof TRANSLATIONS)[]).forEach((lang) => {

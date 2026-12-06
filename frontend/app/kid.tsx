@@ -102,7 +102,13 @@ export default function KidScreen() {
       // NOT hand the phone back to the parent's account without the PIN: the
       // child stays here and can try again.
       if (shouldLeaveKidMode(e)) {
-        if (await kidMode.leave()) { backToParent(); router.replace('/(tabs)/feed'); }
+        // Leave even when there was nothing left to hand back: on a cold start
+        // the screen loads twice, the first 401 already returned the device,
+        // and the second used to stop here on an endless spinner. Without a
+        // parent session the app's own sign-out takes over from the feed.
+        await kidMode.leave();
+        backToParent();
+        router.replace('/(tabs)/feed');
         return;
       }
       setLoadFailed(true);
