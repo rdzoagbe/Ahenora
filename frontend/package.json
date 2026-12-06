@@ -130,6 +130,9 @@
     },
     "test-exclude@6": {
       "glob": "^7.2.3"
+    },
+    "babel-plugin-istanbul@6": {
+      "test-exclude": "^7.0.1"
     }
   }
 }
