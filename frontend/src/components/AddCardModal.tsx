@@ -802,7 +802,9 @@ export function AddCardModal({
                   })}
                 </View>
               ) : null}
-              <Text style={[styles.suggestText, { color: theme.colors.textMuted, marginTop: -4, marginBottom: 4 }]}>
+              {/* A gap, not a pull-up: -4 laid the line under the chips above
+                  it on the web (review of 2026-12-06). */}
+              <Text style={[styles.suggestText, { color: theme.colors.textMuted, marginTop: 6, marginBottom: 4 }]}>
                 {(() => {
                   if (shareMode === 'chosen') {
                     const names = members.filter((m) => chosenIds.includes(m.member_id)).map((m) => m.name);
@@ -1115,17 +1117,20 @@ const styles = StyleSheet.create({
   },
   rowHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
   typeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
+  // Icon above the word, so the word has the chip's whole width: beside it,
+  // "Anniversaire", "Rendez-vous" and "Appointment" were cut short on a phone
+  // (review of 2026-12-06).
   typeBtn: {
     flexBasis: '30%',
     flexGrow: 1,
-    flexDirection: 'row',
+    flexDirection: 'column',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
     borderRadius: 16,
-    paddingVertical: 12,
-    paddingHorizontal: 6,
-    gap: 6,
+    paddingVertical: 9,
+    paddingHorizontal: 4,
+    gap: 4,
   },
   typeLabel: { fontFamily: 'Figtree_700Bold', fontSize: 12 },
   input: {
