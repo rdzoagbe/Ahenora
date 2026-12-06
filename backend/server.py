@@ -7070,7 +7070,7 @@ async def _move_to_own_household(database: Any, account: dict) -> None:
     await database["users"].update_one(
         {"user_id": account["user_id"]},
         {"$set": {"family_id": fresh, "onboarding_completed": False, "updated_at": utcnow()},
-         "$unset": {"is_helper": "", "is_teen": ""}})
+         "$unset": {"is_helper": "", "is_teen": "", "role": ""}})
     for collection in ("user_sessions", "notification_tokens"):
         await database[collection].delete_many({"user_id": account["user_id"]})
 
@@ -16239,7 +16239,14 @@ async def reconcile_billing(user: dict = Depends(require_user)):
 
     family = await get_family_doc(user["family_id"])
     changes = {"rc_reconciled_at": utcnow(), "updated_at": utcnow()}
-    if active:
+    payer = family.get("rc_app_user_id")
+    if (active and payer and payer != user["user_id"]
+            and await _rc_payer_still_paying(database, family)):
+        # A co-parent's own store subscription (often one from before they
+        # joined) must not take over from the payer whose period is still
+        # running: the webhook applies the same rule (review of PR 829).
+        pass
+    elif active:
         changes["plan"], changes["billing_cycle"] = rc_plan_from_product(
             product, rc_term_days_for_product(subscriber, product))
         changes["rc_product_id"] = product
@@ -16248,6 +16255,9 @@ async def reconcile_billing(user: dict = Depends(require_user)):
         changes["rc_last_event"] = "RECONCILE_VERIFIED"
         changes["rc_event_at"] = utcnow()
         changes["rc_app_user_id"] = user["user_id"]
+        renews = rc_entitlement_renews_at(subscriber, utcnow())
+        if renews:
+            changes["rc_expires_at"] = renews
         changes.update(reconcile_pending_change(
             family, changes["plan"], rc_entitlement_renews_at(subscriber, utcnow())))
     elif reconcile_may_downgrade(family, user["user_id"]):

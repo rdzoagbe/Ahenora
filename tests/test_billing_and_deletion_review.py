@@ -143,6 +143,33 @@ class TheStoreSubscription(Base):
         self.rc("EXPIRATION", "dad", expiration_at_ms=self.now - 1000)
         self.assertEqual(self.family()["plan"], "village")
 
+    def test_the_plans_page_check_does_not_hand_the_household_to_a_co_parent(self):
+        from datetime import datetime, timedelta, timezone
+        self.buy("mum")
+        paid = self.family()["plan"]
+        later = (datetime.now(timezone.utc) + timedelta(days=200)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        async def dads_old_subscription(user_id, secret):
+            return {"subscriber": {"entitlements": {"premium": {
+                "expires_date": later, "product_identifier": "ahenora_duo_monthly"}}}}
+
+        async def nothing(fid):
+            return {}
+        saved = (server._fetch_rc_subscriber, server.build_subscription, os.environ.get("REVENUECAT_SECRET_KEY"))
+        server._fetch_rc_subscriber, server.build_subscription = dads_old_subscription, nothing
+        os.environ["REVENUECAT_SECRET_KEY"] = "sk"
+        try:
+            run(server.reconcile_billing(user={"user_id": "dad", "family_id": "fam1"}))
+        finally:
+            server._fetch_rc_subscriber, server.build_subscription = saved[0], saved[1]
+            if saved[2] is None:
+                os.environ.pop("REVENUECAT_SECRET_KEY", None)
+            else:
+                os.environ["REVENUECAT_SECRET_KEY"] = saved[2]
+        fam = self.family()
+        self.assertEqual(fam["rc_app_user_id"], "mum")
+        self.assertEqual(fam["plan"], paid)
+
 
 class Req:
     def __init__(self, event):
