@@ -40,7 +40,7 @@ import { apiErrorText } from '../../src/apiError';
 import { refreshOutcome } from '../../src/refreshOutcome';
 import { onVaultChanged } from '../../src/vaultChanged';
 import { parseDisplayDate, pickerLocale } from '../../src/dateDisplay';
-import { localDayIso, localeFor } from '../../src/utils/date';
+import { localDayIso, localeFor, displayLocale } from '../../src/utils/date';
 import { SECTION_ART } from '../../src/sectionArt';
 
 // The drawers now live in one module shared with the scan router, so the
@@ -66,7 +66,7 @@ function isImageDoc(doc: { mime_type?: string; image_base64?: string }) {
 function updatedLine(iso: string, t: (k: string) => string, lang?: string) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return `${t('vault_updated')} ${d.toLocaleDateString(localeFor(lang), { month: 'short', day: '2-digit' })}`;
+  return `${t('vault_updated')} ${d.toLocaleDateString(displayLocale(lang), { month: 'short', day: '2-digit' })}`;
 }
 
 

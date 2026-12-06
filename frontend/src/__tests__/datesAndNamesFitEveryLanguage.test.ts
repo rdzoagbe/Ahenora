@@ -100,3 +100,13 @@ describe('long words wrap instead of being cut', () => {
     expect(src).toMatch(/nextText: \{[^}]*flexShrink: 1/);
   });
 });
+
+describe('English dates keep the phone’s own format', () => {
+  it('lets English follow the device, other languages their own locale', () => {
+    const { displayLocale } = require('../utils/date');
+    expect(displayLocale('en')).toBeUndefined();
+    expect(displayLocale(undefined)).toBeUndefined();
+    expect(displayLocale('fr')).toBe('fr-FR');
+    expect(displayLocale('de')).toBe('de-DE');
+  });
+});

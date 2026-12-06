@@ -86,7 +86,7 @@ import { syncCardReminderNotifications, syncMorningDigest, syncDinnerReminder, s
 import { logger } from '../../src/logger';
 import { refreshOutcome } from '../../src/refreshOutcome';
 import { apiErrorText } from '../../src/apiError';
-import { isoWeek, localeFor } from '../../src/utils/date';
+import { isoWeek, localeFor, displayLocale } from '../../src/utils/date';
 import { recordWin } from '../../src/reviewPrompt';
 import AppToast from '../../src/components/AppToast';
 import { useToast } from '../../src/hooks/useToast';
@@ -155,10 +155,10 @@ function formatDayLine(date: string | null | undefined, t: TFunc, lang?: string)
   if (Number.isNaN(due.getTime())) return t('feed_no_deadline');
   const today = new Date();
   const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  const time = due.toLocaleTimeString(localeFor(lang), { hour: 'numeric', minute: '2-digit' });
+  const time = due.toLocaleTimeString(displayLocale(lang), { hour: 'numeric', minute: '2-digit' });
   if (sameLocalDay(due, today)) return `${t('feed_today')} · ${time}`;
   if (sameLocalDay(due, tomorrow)) return `${t('feed_tomorrow')} · ${time}`;
-  return `${due.toLocaleDateString(localeFor(lang), { month: 'short', day: 'numeric' })} · ${time}`;
+  return `${due.toLocaleDateString(displayLocale(lang), { month: 'short', day: 'numeric' })} · ${time}`;
 }
 
 // The ISO week and its parity, beside the date. For a separated co-parent the
@@ -263,7 +263,7 @@ function todayTimeLabel(card: Card, t: TFunc, lang: string): string {
   const time = dueTime(card);
   if (time === null) return t('feed_any_time');
   const due = new Date(time);
-  if (!sameLocalDay(due, new Date())) return due.toLocaleDateString(localeFor(lang), { weekday: 'short' });
+  if (!sameLocalDay(due, new Date())) return due.toLocaleDateString(displayLocale(lang), { weekday: 'short' });
   // The server says whether a time was chosen. False is a day ("All day");
   // true is a moment and shows its time; absent (cards from before the flag)
   // falls back to guessing from the clock — a card at local midnight is a day.
@@ -1665,7 +1665,7 @@ export default function Feed() {
                       {t('feed_note_left_you', { name: note.author_name })}
                     </Text>
                     <Text style={styles.noteStripWhen} numberOfLines={1}>
-                      {new Date(note.created_at).toLocaleString(localeFor(lang), { hour: '2-digit', minute: '2-digit' })}
+                      {new Date(note.created_at).toLocaleString(displayLocale(lang), { hour: '2-digit', minute: '2-digit' })}
                     </Text>
                   </View>
                 </View>
@@ -1998,7 +1998,7 @@ export default function Feed() {
                             </Text>
                           </View>
                         ) : null}
-                        <Text style={styles.noteMeta}>{note.author_name} · {new Date(note.created_at).toLocaleDateString(localeFor(lang), { month: 'short', day: 'numeric' })}</Text>
+                        <Text style={styles.noteMeta}>{note.author_name} · {new Date(note.created_at).toLocaleDateString(displayLocale(lang), { month: 'short', day: 'numeric' })}</Text>
                       </View>
                     </View>
                     <PressScale
@@ -2083,7 +2083,7 @@ export default function Feed() {
                       {isNew ? <View style={styles.boardNewTag}><Text style={styles.boardNewTagText}>{t('feed_board_new')}</Text></View> : null}
                     </View>
                     <Text style={styles.noteText}>{ann.text}</Text>
-                    <Text style={styles.noteMeta}>{ann.author_name} · {new Date(ann.created_at).toLocaleDateString(localeFor(lang), { month: 'short', day: 'numeric' })}</Text>
+                    <Text style={styles.noteMeta}>{ann.author_name} · {new Date(ann.created_at).toLocaleDateString(displayLocale(lang), { month: 'short', day: 'numeric' })}</Text>
                   </View>
                   <PressScale
                   accessibilityRole="button"

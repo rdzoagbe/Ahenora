@@ -22,7 +22,7 @@ import {
 import { PressScale } from './PressScale';
 import { useUI, UIColors } from './Kit';
 import { useStore } from '../store';
-import { localeFor } from '../utils/date';
+import { displayLocale } from '../utils/date';
 import { api, Plan, BillingCycle, bustSubscriptionCache } from '../api';
 import { purchasePremium, restorePurchases } from '../billing';
 import { PlanChangeSheet, PLAN_RANK } from './PlanChangeSheet';
@@ -681,7 +681,7 @@ function PlanCard({
   // renewal. Without a trustworthy date, say "at your renewal date".
   const pendingText = pending
     ? (pendingDate && !Number.isNaN(pendingDate.getTime()) && pendingDate.getTime() > Date.now()
-      ? t('chg_pending', { plan: t(`plan_${pending.plan}`), date: pendingDate.toLocaleDateString(localeFor(lang)) })
+      ? t('chg_pending', { plan: t(`plan_${pending.plan}`), date: pendingDate.toLocaleDateString(displayLocale(lang)) })
       : t('chg_pending_nodate', { plan: t(`plan_${pending.plan}`) }))
     : null;
 
