@@ -87,7 +87,7 @@ import { syncCardReminderNotifications, syncMorningDigest, syncDinnerReminder, s
 import { logger } from '../../src/logger';
 import { refreshOutcome } from '../../src/refreshOutcome';
 import { apiErrorText } from '../../src/apiError';
-import { isoWeek, localeFor } from '../../src/utils/date';
+import { isoWeek, localeFor, displayLocale } from '../../src/utils/date';
 import { recordWin } from '../../src/reviewPrompt';
 import AppToast from '../../src/components/AppToast';
 import { useToast } from '../../src/hooks/useToast';
@@ -150,16 +150,16 @@ function uniqueCards(cards: Card[]) {
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string;
 
-function formatDayLine(date: string | null | undefined, t: TFunc) {
+function formatDayLine(date: string | null | undefined, t: TFunc, lang?: string) {
   if (!date) return t('feed_no_deadline');
   const due = new Date(date);
   if (Number.isNaN(due.getTime())) return t('feed_no_deadline');
   const today = new Date();
   const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  const time = due.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const time = due.toLocaleTimeString(displayLocale(lang), { hour: 'numeric', minute: '2-digit' });
   if (sameLocalDay(due, today)) return `${t('feed_today')} · ${time}`;
   if (sameLocalDay(due, tomorrow)) return `${t('feed_tomorrow')} · ${time}`;
-  return `${due.toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${time}`;
+  return `${due.toLocaleDateString(displayLocale(lang), { month: 'short', day: 'numeric' })} · ${time}`;
 }
 
 // The ISO week and its parity, beside the date. For a separated co-parent the
@@ -201,8 +201,8 @@ function relativeDue(date: string | null | undefined, t: (k: string, p?: Record<
  * neither — "Any time · No deadline · TASK" under one undated task was three
  * ways of saying the same nothing (Roland, 2026-10-08: "too charged").
  */
-function cardMeta(card: Card, t: TFunc, opts: { withDay?: boolean; withAssignee?: boolean } = {}) {
-  const { withDay = true, withAssignee = true } = opts;
+function cardMeta(card: Card, t: TFunc, opts: { withDay?: boolean; withAssignee?: boolean; lang?: string } = {}) {
+  const { withDay = true, withAssignee = true, lang } = opts;
   // Use the parsed description text (URLs/Location/People stripped) so list
   // rows never show raw links — the detail sheet renders those as chips.
   const desc = parseDescription(card.description, t).text.split('\n')[0];
@@ -220,7 +220,7 @@ function cardMeta(card: Card, t: TFunc, opts: { withDay?: boolean; withAssignee?
     withAssignee ? card.assignee : null,
     where,
     desc,
-    withDay ? formatDayLine(card.due_date, t) : null,
+    withDay ? formatDayLine(card.due_date, t, lang) : null,
   ].filter(Boolean);
   return parts.join(' · ');
 }
@@ -264,7 +264,7 @@ function todayTimeLabel(card: Card, t: TFunc, lang: string): string {
   const time = dueTime(card);
   if (time === null) return t('feed_any_time');
   const due = new Date(time);
-  if (!sameLocalDay(due, new Date())) return due.toLocaleDateString(lang, { weekday: 'short' });
+  if (!sameLocalDay(due, new Date())) return due.toLocaleDateString(displayLocale(lang), { weekday: 'short' });
   // The server says whether a time was chosen. False is a day ("All day");
   // true is a moment and shows its time; absent (cards from before the flag)
   // falls back to guessing from the clock — a card at local midnight is a day.
@@ -1669,7 +1669,7 @@ export default function Feed() {
                       {t('feed_note_left_you', { name: note.author_name })}
                     </Text>
                     <Text style={styles.noteStripWhen} numberOfLines={1}>
-                      {new Date(note.created_at).toLocaleString([], { hour: '2-digit', minute: '2-digit' })}
+                      {new Date(note.created_at).toLocaleString(displayLocale(lang), { hour: '2-digit', minute: '2-digit' })}
                     </Text>
                   </View>
                 </View>
@@ -1711,7 +1711,7 @@ export default function Feed() {
                 // not said a second time here.
                 shopping={[]}
                 handedByName={(card) => memberName(card.created_by_user_id)}
-                dayLine={(card) => formatDayLine(card.due_date, t)}
+                dayLine={(card) => formatDayLine(card.due_date, t, lang)}
                 onOpenCard={(card) => setSelectedCard(card)}
                 onOpenShopping={() => router.navigate({ pathname: '/(tabs)/kitchen', params: { view: 'shop' } } as never)}
                 onSeeAll={() => { setShowAlerts(true); markAlertsSeen(); }}
@@ -2002,7 +2002,7 @@ export default function Feed() {
                             </Text>
                           </View>
                         ) : null}
-                        <Text style={styles.noteMeta}>{note.author_name} · {new Date(note.created_at).toLocaleDateString([], { month: 'short', day: 'numeric' })}</Text>
+                        <Text style={styles.noteMeta}>{note.author_name} · {new Date(note.created_at).toLocaleDateString(displayLocale(lang), { month: 'short', day: 'numeric' })}</Text>
                       </View>
                     </View>
                     <PressScale
@@ -2087,7 +2087,7 @@ export default function Feed() {
                       {isNew ? <View style={styles.boardNewTag}><Text style={styles.boardNewTagText}>{t('feed_board_new')}</Text></View> : null}
                     </View>
                     <Text style={styles.noteText}>{ann.text}</Text>
-                    <Text style={styles.noteMeta}>{ann.author_name} · {new Date(ann.created_at).toLocaleDateString([], { month: 'short', day: 'numeric' })}</Text>
+                    <Text style={styles.noteMeta}>{ann.author_name} · {new Date(ann.created_at).toLocaleDateString(displayLocale(lang), { month: 'short', day: 'numeric' })}</Text>
                   </View>
                   <PressScale
                   accessibilityRole="button"
@@ -2253,7 +2253,7 @@ export default function Feed() {
               {/* Time card — the most important fact, promoted and unmissable */}
               <View style={styles.whenCard}>
                 <Clock color={ui.orange} size={17} />
-                <Text style={styles.whenText}>{formatDayLine(selectedCard.due_date, t)}</Text>
+                <Text style={styles.whenText}>{formatDayLine(selectedCard.due_date, t, lang)}</Text>
                 {rel ? <View style={styles.whenPill}><Text style={styles.whenPillText}>{rel}</Text></View> : null}
               </View>
 
@@ -2392,7 +2392,7 @@ export default function Feed() {
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.alertRowTitle} numberOfLines={1}>{card.title}</Text>
                 <Text style={styles.alertRowMeta} numberOfLines={1}>
-                  {handedIds.has(card.card_id) ? t('feed_assigned_to_you') : cardMeta(card, t)}
+                  {handedIds.has(card.card_id) ? t('feed_assigned_to_you') : cardMeta(card, t, { lang })}
                 </Text>
               </View>
               <ChevronRight color={ui.muted} size={18} />
