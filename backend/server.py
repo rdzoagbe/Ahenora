@@ -835,8 +835,20 @@ def is_admin_email(email: str) -> bool:
     return bool(email) and email.strip().lower() in ADMIN_EMAILS
 
 
+def _admin_address_proven(user: dict) -> bool:
+    """An admin address counts only on an account that has not been shown
+    NOT to own it. Since sign-up started asking for the emailed code, a new
+    account carries email_verified False until the code is entered, so a
+    stranger who registered an admin address while it was free got the admin
+    tools at once (full review, 2026-12-06). Rows from before that change have
+    no flag at all and keep working: the admin accounts are among them, and
+    locking them out of their own tools would be the worse failure.
+    """
+    return user.get("email_verified") is not False
+
+
 def is_admin_user(user: dict) -> bool:
-    return is_admin_email(user.get("email", ""))
+    return is_admin_email(user.get("email", "")) and _admin_address_proven(user)
 
 
 # Tester privileges belong to the HOUSEHOLD, not the email: the founder's
@@ -854,8 +866,10 @@ async def family_has_admin(database, family_id: str) -> bool:
     if cached and now - cached[0] < 60:
         return cached[1]
     has_admin = False
-    async for member in database["users"].find({"family_id": family_id}, {"_id": 0, "email": 1}):
-        if is_admin_email(member.get("email", "")):
+    async for member in database["users"].find(
+            {"family_id": family_id},
+            {"_id": 0, "email": 1, "email_verified": 1, "google_sub": 1, "apple_sub": 1}):
+        if is_admin_user(member):
             has_admin = True
             break
     _ADMIN_FAMILY_CACHE[family_id] = (now, has_admin)
@@ -2006,7 +2020,7 @@ def public_user(user: dict) -> dict:
         "picture": user.get("picture"),
         "family_id": user["family_id"],
         "language": user.get("language", "en"),
-        "is_admin": is_admin_email(user.get("email", "")),
+        "is_admin": is_admin_user(user),
         # Absent field (existing users predating onboarding) reads as True so
         # they never get sent through first-run setup. Only accounts explicitly
         # created with False (new sign-ups) see onboarding.
@@ -6464,7 +6478,7 @@ async def invite_route_stats(user=Depends(require_user)):
     old app builds still call them. These counts are what turns "probably
     nobody uses this one" into something a later session can act on.
     """
-    if not is_admin_email(user.get("email", "")):
+    if not is_admin_user(user):
         raise HTTPException(status_code=403, detail="Admins only")
     database = get_db()
     rows = []
@@ -6607,6 +6621,7 @@ async def send_account_deleted_email(to_email: str, name: str) -> dict:
     """A receipt for a deletion — sent best-effort, never blocking the delete."""
     if not RESEND_API_KEY or not INVITE_FROM_EMAIL or not to_email:
         return {"sent": False}
+    name = mail_greeting_name(name)
     safe_app = html.escape(APP_NAME)
     safe_name = html.escape(name or "there")
     subject = f"Your {APP_NAME} account has been deleted"
@@ -6677,6 +6692,7 @@ async def send_password_reset_email(to_email: str, name: str, code: str) -> dict
     the caller whether the account exists, so the endpoint ignores the result."""
     if not RESEND_API_KEY or not INVITE_FROM_EMAIL or not to_email:
         return {"sent": False}
+    name = mail_greeting_name(name)
     safe_app = html.escape(APP_NAME)
     safe_name = html.escape(name or "there")
     safe_code = html.escape(code)
@@ -6734,10 +6750,35 @@ def email_confirmed(user: dict) -> bool:
     return flag is None and bool(user.get("google_sub") or user.get("apple_sub"))
 
 
+# Anything that could be read as a link, an address or a number to call: a
+# scheme, "www", an @, a dot glued to letters ("evil.dev", "evil[.]com") or
+# spaced on both sides ("evil . com"), a run of digits, or a currency sign.
+# "Mr. Smith" and "Ama B." stay: a dot followed by a space is punctuation.
+_MAIL_NAME_LINKISH = re.compile(
+    r"(://|www|@|[A-Za-z0-9](\.|\[\.\]|\(\.\))[A-Za-z]{2,}|[A-Za-z0-9]\s+\.\s*[A-Za-z]{2,}"
+    r"|\d[\d\s().+-]{5,}\d|[$€£])", re.I)
+
+
+def mail_greeting_name(name: Optional[str]) -> str:
+    """The name to greet somebody with in a mail they may not have asked for.
+
+    Whoever signs up types this name, and the confirmation mail goes to the
+    address they typed, which may be a stranger's: our own sender then carried
+    the stranger's sentence, link included, into that inbox (full review,
+    2026-12-06). One line, at most 40 characters, and nothing that reads as a
+    link or an address; otherwise the mail just says "there".
+    """
+    clean = " ".join(str(name or "").split())[:40].strip()
+    if not clean or _MAIL_NAME_LINKISH.search(clean):
+        return "there"
+    return clean
+
+
 async def send_email_confirmation_email(to_email: str, name: str, code: str) -> dict:
     """The one-time code that proves a new account owns its address."""
     if not RESEND_API_KEY or not INVITE_FROM_EMAIL or not to_email:
         return {"sent": False}
+    name = mail_greeting_name(name)
     safe_app = html.escape(APP_NAME)
     safe_name = html.escape(name or "there")
     safe_code = html.escape(code)
@@ -6815,6 +6856,29 @@ async def claim_account_for_provider(database, existing: dict, provider_fields: 
     if squatted and existing.get("email_verified") is False:
         claimed = await _out_of_squatters_household(database, claimed)
     return claimed
+
+
+async def _provider_email_update(database, user: dict, email: str, verified: bool) -> dict:
+    """What a returning Google or Apple sign-in may change about the address.
+
+    Every sign-in used to copy the token's address onto the account, verified
+    or not and whoever else held it: an address the provider had not vouched
+    for could replace a confirmed one (and with it who invitations and resets
+    reach), and two accounts could end up sharing one address (full review,
+    2026-12-06). Now the address changes only when the provider vouches for the
+    new one and no other account has it; then it counts as confirmed.
+    """
+    if not email or not verified:
+        return {}
+    current = (user.get("email") or "").strip().lower()
+    if email == current:
+        return {}
+    taken = await database["users"].find_one(
+        {"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"},
+         "user_id": {"$ne": user["user_id"]}}, {"_id": 0, "user_id": 1})
+    if taken:
+        return {}
+    return {"email": email, "email_verified": True}
 
 
 async def _out_of_squatters_household(database, user: dict) -> dict:
@@ -7689,10 +7753,10 @@ async def exchange_session(payload: SessionIn):
                                  invite_member_role(invite), new_account=True)
     else:
         updates = {
-            "email": email,
             "name": name,
             "picture": picture,
             "updated_at": utcnow(),
+            **await _provider_email_update(database, user, email, email_verified),
         }
         old_family_id = user.get("family_id")
         if target_family_id:
@@ -7846,9 +7910,8 @@ async def exchange_apple_session(payload: AppleSessionIn):
                                  invite_member_role(invite), new_account=True)
     else:
         # Never blank a stored name: Apple only sends it the first time.
-        updates = {"updated_at": utcnow()}
-        if email:
-            updates["email"] = email
+        updates = {"updated_at": utcnow(),
+                   **await _provider_email_update(database, user, email, email_verified)}
         if payload.full_name and not (user.get("name") or "").strip():
             updates["name"] = payload.full_name.strip()
         old_family_id = user.get("family_id")
@@ -8221,11 +8284,28 @@ class ConfirmEmailIn(BaseModel):
     code: Optional[str] = None
 
 
+class SendCodeIn(BaseModel):
+    # Sent by the app on its own when the card first shows, not by a tap.
+    auto: Optional[bool] = None
+
+
 @app.post("/api/auth/email/send-code")
-async def send_email_confirmation_code(user=Depends(require_user), database=Depends(get_db)):
+async def send_email_confirmation_code(body: Optional[SendCodeIn] = None,
+                                       user=Depends(require_user), database=Depends(get_db)):
     """Mail (or re-mail) the confirmation code to the signed-in account."""
     if email_confirmed(user):
         return {"ok": True, "already_confirmed": True}
+    # The app sends a code by itself each time it opens on an older account.
+    # Each send replaced the code, so the one waiting in the inbox stopped
+    # working the moment the app was opened again to type it (full review,
+    # 2026-12-06). An automatic send leaves a code that is still valid alone;
+    # only a tap on "send again" replaces it.
+    if body is not None and body.auto:
+        expires = _coerce_dt(user.get("email_code_expires_at"))
+        if (user.get("email_code_hash") and expires is not None and expires > utcnow()
+                and int(user.get("email_code_attempts") or 0) < EMAIL_CONFIRM_MAX_ATTEMPTS):
+            return {"ok": True, "sent": False, "kept": True,
+                    "email_configured": bool(RESEND_API_KEY and INVITE_FROM_EMAIL)}
     identity = f"email-code-send:{user['user_id']}"
     if _auth_locked(identity):
         raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
@@ -8236,6 +8316,21 @@ async def send_email_confirmation_code(user=Depends(require_user), database=Depe
     # was not sent.
     return {"ok": True, "sent": bool(isinstance(result, dict) and result.get("sent")),
             "email_configured": bool(RESEND_API_KEY and INVITE_FROM_EMAIL)}
+
+
+async def _claim_code_attempt(collection, query: dict, field: str, limit: int) -> bool:
+    """Spend one of a code's attempts BEFORE the code is compared.
+
+    Counting only after a wrong answer let many guesses sent at once all be
+    checked against the same "0 attempts so far": the review of 2026-12-06
+    ran 60 simultaneous guesses at a code allowed 5 and the right one got
+    through. The claim is one conditional write, so of any number of guesses
+    in flight at most `limit` are ever compared. False: none left.
+    """
+    claimed = await collection.update_one(
+        {**query, "$or": [{field: {"$exists": False}}, {field: {"$lt": limit}}]},
+        {"$inc": {field: 1}})
+    return bool(getattr(claimed, "modified_count", 0))
 
 
 @app.post("/api/auth/email/confirm")
@@ -8254,11 +8349,14 @@ async def confirm_email_code(payload: ConfirmEmailIn, user=Depends(require_user)
     if not row.get("email_code_hash") or not code or expires is None or expires < utcnow():
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad)
-    if int(row.get("email_code_attempts", 0)) >= EMAIL_CONFIRM_MAX_ATTEMPTS:
+    # Tied to the code read above: a new code sent in between has its own
+    # attempts, which a guess at the old one must not spend.
+    if not await _claim_code_attempt(database["users"],
+                                     {"user_id": user["user_id"], "email_code_hash": row["email_code_hash"]},
+                                     "email_code_attempts", EMAIL_CONFIRM_MAX_ATTEMPTS):
+        _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad)
     if not secrets.compare_digest(row["email_code_hash"], sha256(code)):
-        await database["users"].update_one(
-            {"user_id": user["user_id"]}, {"$inc": {"email_code_attempts": 1}})
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad)
     await database["users"].update_one(
@@ -8589,11 +8687,12 @@ async def reset_password(payload: ResetPasswordIn):
     if not record or not code or expires is None or expires < utcnow():
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad_code)
-    if int(record.get("attempts", 0)) >= PASSWORD_RESET_MAX_ATTEMPTS:
+    if not await _claim_code_attempt(database["password_resets"],
+                                     {"user_id": record["user_id"], "code_hash": record.get("code_hash", "")},
+                                     "attempts", PASSWORD_RESET_MAX_ATTEMPTS):
+        _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad_code)
     if not secrets.compare_digest(record.get("code_hash", ""), sha256(code)):
-        await database["password_resets"].update_one(
-            {"user_id": record["user_id"]}, {"$inc": {"attempts": 1}})
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad_code)
 
@@ -13414,8 +13513,9 @@ async def admin_subscribers(user=Depends(require_user)):
     # the list answered a narrower question than the one being asked of it.
     admin_families = set()
     if ADMIN_EMAILS:
-        async for u in database["users"].find({}, {"_id": 0, "email": 1, "family_id": 1}):
-            if is_admin_email(u.get("email", "")) and u.get("family_id"):
+        async for u in database["users"].find(
+                {}, {"_id": 0, "email": 1, "family_id": 1, "email_verified": 1}):
+            if is_admin_user(u) and u.get("family_id"):
                 admin_families.add(u["family_id"])
 
     # And the global switch. While no paid rail is configured, EVERY household
@@ -16092,8 +16192,9 @@ async def alert_admins_of_billing_event(database, row: dict) -> dict:
         body = "Auto-renew is off. They keep access until the term ends."
 
     async for admin in database["users"].find(
-            {"email": {"$in": sorted(ADMIN_EMAILS)}}, {"_id": 0, "user_id": 1}):
-        if not admin.get("user_id"):
+            {"email": {"$in": sorted(ADMIN_EMAILS)}},
+            {"_id": 0, "user_id": 1, "email": 1, "email_verified": 1}):
+        if not admin.get("user_id") or not is_admin_user(admin):
             continue
         reached["admins"] += 1
         await send_push_to_user(
@@ -23664,7 +23765,7 @@ async def send_support_ack_email(ticket: dict) -> dict:
     to = (ticket.get("user_email") or "").strip()
     if not RESEND_API_KEY or not INVITE_FROM_EMAIL or not to:
         return {"sent": False, "error": "email not configured"}
-    name = (ticket.get("user_name") or "").split(" ")[0] or "there"
+    name = mail_greeting_name((ticket.get("user_name") or "").split(" ")[0])
     subject = f"We\'ve got your message — {APP_NAME} support"
     text = (
         f"Hi {name},\n\n"
@@ -23714,8 +23815,11 @@ async def notify_admins_of_support_ticket(database, ticket: dict) -> dict:
     reached = {"admins": 0, "devices": 0, "web": 0}
     if not ADMIN_EMAILS:
         return reached
+    # Only addresses not shown to be unproven: a ticket is somebody's words,
+    # not for whoever registered an admin address and never confirmed it.
     admins = [a async for a in database["users"].find(
-        {"email": {"$in": sorted(ADMIN_EMAILS)}}, {"_id": 0, "user_id": 1})]
+        {"email": {"$in": sorted(ADMIN_EMAILS)}},
+        {"_id": 0, "user_id": 1, "email": 1, "email_verified": 1}) if is_admin_user(a)]
     who = ticket.get("user_name") or ticket.get("user_email") or "A user"
     for admin in admins:
         if not admin.get("user_id"):
@@ -24138,7 +24242,14 @@ async def submit_support_contact(
         notified["email"] = {"sent": False, "error": f"{type(exc).__name__}: {exc}"[:160]}
     # The acknowledgement promises a reply. Feedback asks for none, and a
     # "we'll get back to you" in answer to "I love the new look" is noise.
-    if kind == "support":
+    # It also carries their words back to the account's address, so never to
+    # an address still waiting for its sign-up code: otherwise anyone could
+    # sign up with a stranger's address and have our sender mail that stranger
+    # any text they liked (full review, 2026-12-06). Accounts from before
+    # sign-up codes carry no flag and keep their receipts, as admins do.
+    if kind == "support" and user.get("email_verified") is False:
+        notified["ack"] = {"sent": False, "error": "address not confirmed"}
+    elif kind == "support":
         try:
             notified["ack"] = await asyncio.wait_for(send_support_ack_email(ticket), timeout=20.0)
         except Exception as exc:  # noqa: BLE001

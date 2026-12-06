@@ -45,7 +45,7 @@ export function ConfirmEmailPrompt() {
   useEffect(() => {
     if (!needsCode || !predatesTheCode || autoSent.current) return;
     autoSent.current = true;
-    api.sendEmailCode().catch((e: any) => logger.warn('email code auto-send failed', String(e?.message || e)));
+    api.sendEmailCode(true).catch((e: any) => logger.warn('email code auto-send failed', String(e?.message || e)));
   }, [needsCode, predatesTheCode]);
 
   if (!user || user.email_confirmed !== false || hidden) return null;
