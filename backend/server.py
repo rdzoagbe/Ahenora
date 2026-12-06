@@ -3013,11 +3013,18 @@ async def _member_for_user(database: Any, family_id: str, user: dict) -> dict:
 
 
 async def _is_earliest_adult(database: Any, family_id: str, user_id: str) -> bool:
-    """Is this the household's first adult account (not a teen, not a helper)?
+    """May an account with no member row here be this household's founder?
 
-    Used only to recognise a founder whose member row predates user_id
-    linkage. Everyone invited later is, by definition, not the earliest.
+    Only the household's first adult account (not a teen, not a helper), and
+    only one that did not come in through an invitation. Account age alone was
+    not enough: somebody invited with an account older than the founder's read
+    as the founder (review of the fix, 2026-12-06). An owner whose own row was
+    never written is a real production shape, so "no row" still works for them.
     """
+    joined_by_invite = await database["family_invites"].find_one(
+        {"family_id": family_id, "accepted_by_user_id": user_id}, {"_id": 0, "invite_id": 1})
+    if joined_by_invite:
+        return False
     earliest = None
     async for row in database["users"].find(
             {"family_id": family_id}, {"_id": 0, "user_id": 1, "created_at": 1,
@@ -6742,7 +6749,11 @@ async def claim_account_for_provider(database, existing: dict, provider_fields: 
         log.info("unconfirmed password account claimed by provider sign-in: %s", existing["user_id"])
     claimed = {k: v for k, v in existing.items() if k not in unsets}
     claimed.update(sets)
-    if squatted:
+    # Only an account made since sign-up codes exist and never confirmed
+    # (flag explicitly False). An older password account has no flag at all:
+    # that is a real parent signing in with Google for the first time, and
+    # moving them would split their own family (review of the fix).
+    if squatted and existing.get("email_verified") is False:
         claimed = await _out_of_squatters_household(database, claimed)
     return claimed
 
@@ -6764,16 +6775,30 @@ async def _out_of_squatters_household(database, user: dict) -> dict:
         {"family_id": old_family_id, "user_id": {"$ne": user["user_id"]}}, {"_id": 0, "user_id": 1})
     if not others:
         return user
+    # The household this account founded is its own: others there were
+    # invited by it. Only a household it was brought INTO is left.
+    founder = None
+    async for row in database["family_members"].find(
+            {"family_id": old_family_id,
+             "role": {"$regex": "^(parent|co-parent)$", "$options": "i"}}, {"_id": 0}):
+        key = _coerce_dt(row.get("created_at")) or _OLDEST_DT
+        if founder is None or key < founder[0]:
+            founder = (key, row)
+    if founder and founder[1].get("user_id") == user["user_id"]:
+        return user
     await _remove_member_rows(database, old_family_id, user["user_id"])
     fresh = new_id("family")
     await _seed_new_family(database, user, fresh, user.get("email") or "", user.get("name") or "",
                            user.get("picture"))
     await database["users"].update_one(
         {"user_id": user["user_id"]},
-        {"$set": {"family_id": fresh}, "$unset": {"is_helper": "", "is_teen": ""}})
+        # A fresh household of their own gets the first-run setup.
+        {"$set": {"family_id": fresh, "onboarding_completed": False},
+         "$unset": {"is_helper": "", "is_teen": "", "onboarding_skipped_as_joiner": ""}})
     log.info("claimed account moved out of a shared household: %s", user["user_id"])
     moved = {k: v for k, v in user.items() if k not in ("is_helper", "is_teen")}
     moved["family_id"] = fresh
+    moved["onboarding_completed"] = False
     return moved
 
 
@@ -7839,7 +7864,9 @@ async def _check_invite_usable(database, invite: dict, email: str) -> None:
     status = invite.get("status") or "pending"
     if status not in INVITE_USABLE_STATUSES:
         raise HTTPException(status_code=410, detail="This invitation is no longer valid")
-    if status == "accepted" and invite.get("accepted_by_email") != email:
+    # The same address, and a real one: two sign-ins without an address
+    # (an Apple account hiding it) are not "the same person".
+    if status == "accepted" and (not email or (invite.get("accepted_by_email") or "") != email):
         raise HTTPException(status_code=409, detail="Invite has already been accepted")
 
 
@@ -7873,6 +7900,12 @@ async def _leave_old_household(database, user: dict, old_family_id: Optional[str
     if was_parent and others == 0:
         await _bring_children_along(database, old_family_id, new_family_id)
     await _remove_member_rows(database, old_family_id, user["user_id"], old_row.get("member_id"))
+    # The invitation that brought them into the household they are leaving is
+    # spent: kept "accepted", it let them sign back in there with the old link
+    # and be a parent again without anyone asking (review of the fix).
+    await database["family_invites"].update_many(
+        {"family_id": old_family_id, "accepted_by_user_id": user["user_id"], "status": "accepted"},
+        {"$set": {"status": "left", "updated_at": utcnow()}})
 
 
 async def _remove_member_rows(database, family_id: str, user_id: str,
@@ -8935,6 +8968,13 @@ async def delete_family_member(member_id: str, user=Depends(require_full_member)
                 {"user_id": removed["user_id"]},
                 {"$set": {"family_id": new_family_id, "updated_at": utcnow()},
                  "$unset": {"is_helper": "", "is_teen": ""}})
+            # Somebody whose setup was skipped as a joiner gets it now, in a
+            # household that is theirs to set up.
+            if removed.get("onboarding_skipped_as_joiner"):
+                await database["users"].update_one(
+                    {"user_id": removed["user_id"]},
+                    {"$set": {"onboarding_completed": False},
+                     "$unset": {"onboarding_skipped_as_joiner": ""}})
         # Any invite they accepted to get here is spent; drop stale pending ones.
         await database["family_invites"].update_many(
             {"family_id": family_id, "accepted_by_user_id": member["user_id"]},
@@ -10165,9 +10205,9 @@ async def family_invite(payload: InviteIn, user=Depends(require_full_member)):
 
 @app.get("/api/family/invites")
 async def family_invites(user=Depends(require_full_member)):
-    # Parents only: each row carries the invitation's link, and a helper who
+    # Not for helpers: each row carries the invitation's link, and a helper who
     # read it could hand a stranger a way in as a co-parent (full review,
-    # 2026-12-06). Creating and withdrawing were already parents-only.
+    # 2026-12-06). Creating and withdrawing were already closed to helpers.
     database = get_db()
     rows = []
     cursor = database["family_invites"].find(
@@ -22964,8 +23004,10 @@ async def metrics_funnel(days: int = 30, user=Depends(require_user), database=De
         "total_users": await users_col.count_documents({}),
         # New in the window
         "signups": await users_col.count_documents({"created_at": {"$gte": cutoff}}),
+        # A joiner's setup is skipped, not finished: not counted as onboarded.
         "onboarded": await users_col.count_documents(
-            {"created_at": {"$gte": cutoff}, "onboarding_completed": True}),
+            {"created_at": {"$gte": cutoff}, "onboarding_completed": True,
+             "onboarding_skipped_as_joiner": {"$ne": True}}),
         "invites_sent": await invites_col.count_documents({"created_at": {"$gte": cutoff}}),
         "invites_accepted": await invites_col.count_documents(
             {"status": "accepted", "accepted_at": {"$gte": cutoff}}),
@@ -23602,7 +23644,8 @@ async def metrics_grant_evidence(days: int = 30, format: str = "json",
     accounts = []
     async for row in database["users"].find(
             {}, {"_id": 0, "user_id": 1, "family_id": 1, "email": 1, "role": 1, "is_teen": 1,
-                 "created_at": 1, "last_active_at": 1, "last_active_day": 1, "onboarding_completed": 1}):
+                 "created_at": 1, "last_active_at": 1, "last_active_day": 1, "onboarding_completed": 1,
+                 "onboarding_skipped_as_joiner": 1}):
         # A teen is an account, not an adult: flagged is_teen at the join,
         # or carrying the role on older rows.
         if row.get("is_teen") or str(row.get("role") or "").strip().lower() in ("teen", "child"):
@@ -23693,7 +23736,7 @@ async def metrics_grant_evidence(days: int = 30, format: str = "json",
     days_to_second = []
     for fid, (when, who) in joined_in_window.items():
         joiner = by_uid.get(who) or {}
-        if joiner.get("onboarding_completed"):
+        if joiner.get("onboarding_completed") and not joiner.get("onboarding_skipped_as_joiner"):
             onboarded += 1
         if who and await first_action(who):
             acted += 1
@@ -23740,7 +23783,8 @@ async def metrics_grant_evidence(days: int = 30, format: str = "json",
         "sharing_households": len(await families_with("cards", {"shared": True})),
         "signups_in_window": sum(1 for r in accounts if created(r) and created(r) >= window_start),
         "onboarding_completed_in_window": sum(
-            1 for r in accounts if created(r) and created(r) >= window_start and r.get("onboarding_completed")),
+            1 for r in accounts if created(r) and created(r) >= window_start
+            and r.get("onboarding_completed") and not r.get("onboarding_skipped_as_joiner")),
         "invites_sent_in_window": await invites.count_documents({"created_at": {"$gte": window_start}}),
         "invites_accepted_in_window": await invites.count_documents(
             {"status": "accepted", "accepted_at": {"$gte": window_start}}),

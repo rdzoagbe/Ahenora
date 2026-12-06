@@ -22,7 +22,9 @@ describe('the invited person’s own yes', () => {
   });
 
   it('starts each new invitation with a clean card', () => {
-    expect(prompt).toMatch(/const showInvite = \(next: string\) => \{\s*setGone\(false\); setError\(null\); setJoined\(false\); setBusy\(false\);\s*setToken\(next\);/);
+    expect(prompt).toMatch(/const showInvite = \(next: string\) => \{[\s\S]{0,200}setGone\(false\); setError\(null\); setJoined\(false\); setBusy\(false\);\s*setToken\(next\);/);
+    // A "joined, closing" timer from the previous card is cancelled.
+    expect(prompt).toMatch(/const showInvite[\s\S]{0,200}clearTimeout\(closeTimer\.current\)/);
     expect(prompt).toContain('showInvite(first.token);');
     expect(prompt).toContain('showInvite(candidate);');
   });

@@ -42,7 +42,10 @@ export function InviteJoinPrompt() {
 
   // A new invitation starts clean: "gone", an old error or a half-finished
   // join from the previous card must not stick to it.
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showInvite = (next: string) => {
+    // The previous card's "joined, closing" timer must not close this one.
+    if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; }
     setGone(false); setError(null); setJoined(false); setBusy(false);
     setToken(next);
   };
@@ -152,7 +155,7 @@ export function InviteJoinPrompt() {
     // Longer than it was: the card now names what moved, and 1.8 seconds is
     // not enough to read it. Four seconds is still a confirmation rather than
     // something to dismiss.
-    setTimeout(() => setToken(null), 4000);
+    closeTimer.current = setTimeout(() => { closeTimer.current = null; setToken(null); }, 4000);
   };
 
   // A 200 alone is not a join: if a fallback lands on a server that ignores

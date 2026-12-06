@@ -250,6 +250,7 @@ class HouseholdSafety(unittest.TestCase):
         self.assertEqual(out["family_id"], after["family_id"])
         self.assertFalse([m for m in self.members(squatter["family_id"])
                           if m.get("user_id") == after["user_id"]])
+        self.assertFalse(after.get("onboarding_completed"))   # their own household gets set up
         mine = self.members(after["family_id"])
         self.assertEqual([(m["user_id"], m["role"]) for m in mine], [(after["user_id"], "Parent")])
         self.assertFalse(after.get("password_hash"))
@@ -259,6 +260,56 @@ class HouseholdSafety(unittest.TestCase):
         out = run(server.claim_account_for_provider(self.db, alone, {"google_sub": "g-sam"}))
         self.assertEqual(out["family_id"], alone["family_id"])
         self.assertEqual(self.U("sam@x.com")["family_id"], alone["family_id"])
+
+    def test_a_real_parent_signing_in_with_google_stays_home(self):
+        # An older password account has no confirmation flag at all: that is a
+        # real parent, not a squatter, and their family must not be split.
+        alice = self.register("Alice", "alice@x.com")
+        bob = self.join(alice, "bob@x.com", "Bob")
+        run(self.db["users"].update_one({"user_id": alice["user_id"]},
+                                        {"$unset": {"email_verified": ""}}))
+        out = run(server.claim_account_for_provider(self.db, self.U("alice@x.com"), {"google_sub": "g-a"}))
+        self.assertEqual(out["family_id"], alice["family_id"])
+        self.assertEqual(self.U("alice@x.com")["family_id"], alice["family_id"])
+        self.assertTrue([m for m in self.members(alice["family_id"]) if m.get("user_id") == alice["user_id"]])
+        self.assertEqual(self.U("bob@x.com")["family_id"], alice["family_id"])
+        self.assertIsNotNone(bob)
+
+    def test_a_founder_who_never_confirmed_keeps_their_household(self):
+        alice = self.register("Alice", "alice@x.com", confirm=False)
+        self.join(alice, "bob@x.com", "Bob")
+        out = run(server.claim_account_for_provider(self.db, self.U("alice@x.com"), {"google_sub": "g-a"}))
+        self.assertEqual(out["family_id"], alice["family_id"])
+
+    def test_someone_who_left_cannot_come_back_with_the_old_link(self):
+        mum = self.register("Mum", "mum@x.com")
+        token = self.invite(mum, "dad@x.com")
+        self.register("Dad", "dad@x.com", token=token)
+        gran = self.register("Gran", "gran@x.com")
+        run(server._accept_invite_request(self.invite(gran, "dad@x.com", relationship="Son"),
+                                          self.U("dad@x.com"), via="test"))
+        status = self.refused(server.login_email(server.EmailLoginIn(
+            email="dad@x.com", password="password1", invite_token=token)))
+        self.assertEqual(status, 410)
+        self.assertEqual(self.U("dad@x.com")["family_id"], gran["family_id"])
+
+    def test_two_sign_ins_without_an_address_are_not_the_same_person(self):
+        now = server.utcnow()
+        accepted = {"invite_id": "i1", "status": "accepted", "accepted_by_email": "",
+                    "expires_at": now + timedelta(days=3)}
+        with self.assertRaises(HTTPException) as ctx:
+            run(server._check_invite_usable(self.db, accepted, ""))
+        self.assertEqual(ctx.exception.status_code, 409)
+
+    def test_an_older_account_without_a_row_is_still_not_the_owner(self):
+        alice = self.register("Alice", "alice@x.com")
+        bob = self.join(alice, "bob@x.com", "Bob")
+        run(self.db["users"].update_one({"user_id": bob["user_id"]}, {"$set": {
+            "created_at": server.utcnow() - timedelta(days=400)}}))
+        run(self.db["family_members"].delete_many({"user_id": bob["user_id"]}))
+        status = self.refused(server.delete_family_member(self.row(alice)["member_id"], user=self.U("bob@x.com")))
+        self.assertEqual(status, 403)
+        self.assertEqual(self.U("alice@x.com")["family_id"], alice["family_id"])
 
     # ---- "Add now" ---------------------------------------------------------
 
