@@ -2943,6 +2943,8 @@ export const api = {
       /** The name older builds read. `who` is the same value, under a name that
        *  is true of a young child as well — kid-mode chores queue here too. */
       teen_name: string; who?: string;
+      /** What a kid-mode job is worth; absent for a finished task. */
+      stars?: number;
       completed_at: string | null;
     }[] }>('/family/teen-approvals'),
   resolveTeenApproval: (cardId: string, approve: boolean, stars = 1) =>

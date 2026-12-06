@@ -54,8 +54,9 @@ describe('confirming the address', () => {
   it('lets the invitation prompt look again once the address is confirmed', () => {
     const join = read('components', 'InviteJoinPrompt.tsx');
     expect(join).toMatch(/user\?\.email_confirmed !== false/);
-    expect(join).toMatch(/checkedAs\.current === confirmed/);
-    expect(join).toMatch(/\[user, confirmed\]/);
+    expect(join).toMatch(/const key = userId \? `\$\{userId\}:\$\{confirmed\}` : null;/);
+    expect(join).toMatch(/checkedAs\.current === key/);
+    expect(join).toMatch(/\[userId, confirmed\]/);
   });
 
   it('is written in all four languages', () => {
