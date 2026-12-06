@@ -167,6 +167,16 @@ class AJobHandedToOnePerson(unittest.TestCase):
         self.assertNotIn(JOB, self.feed(KIM))
         self.assertIn(JOB, self.feed(ROLAND))
 
+    def test_sharing_it_again_brings_its_lines_back(self):
+        # Small points after the review: lines logged while it was private
+        # stayed private after it was shared again.
+        row = self.handed_to_kim()
+        run(server.update_card(row["card_id"], server.CardPatchIn(assignee="", shared=False),
+                               user=dict(ROLAND)))
+        run(server.update_card(row["card_id"], server.CardPatchIn(shared=True), user=dict(ROLAND)))
+        self.assertIn(JOB, self.feed(KIM))
+        self.assertIn(JOB, self.feed(SAM))
+
     def test_a_childs_finished_chore_is_announced_only_to_who_may_see_it(self):
         run(self.db["family_members"].insert_one({
             "member_id": "m_ama", "family_id": "fam1", "name": "Ama", "role": "Child",

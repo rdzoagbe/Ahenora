@@ -1,4 +1,5 @@
 import type { FamilyMember } from './api';
+import { isParentRole } from './household';
 
 /**
  * Where tapping a person goes: their profile, with the chat thread it should
@@ -14,7 +15,7 @@ import type { FamilyMember } from './api';
 export function memberRoute(m: FamilyMember) {
   const roleLc = (m.role || '').toLowerCase();
   let thread = '';
-  if (roleLc === 'parent' || roleLc === 'co-parent') thread = 'adults';
+  if (isParentRole(m.role)) thread = 'adults';
   else if (roleLc === 'teen') thread = m.user_id || '';
   return { pathname: '/member' as const, params: { id: m.member_id, name: m.name, role: m.role, thread } };
 }

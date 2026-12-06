@@ -110,6 +110,13 @@ class Reconcile(unittest.TestCase):
             async def update_one(self, q, u):
                 updates.append(u["$set"])
 
+            def find(self, *a, **k):
+                # Nobody else in the household (asked when the plan ends).
+                async def none():
+                    return
+                    yield
+                return none()
+
         class _DB:
             def __getitem__(self, name):
                 return _Families()
