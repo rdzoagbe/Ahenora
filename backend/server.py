@@ -2259,6 +2259,18 @@ def _activity_visible_to(row: dict, uid: Optional[str]) -> bool:
     return vis is None or (uid is not None and uid in vis)
 
 
+async def _a_surprise_for(database, row: dict, uid: Optional[str]) -> bool:
+    """Whether this line is about a gift pot for `uid`. Such a line is hidden
+    from them when written, so it sat in their own "hidden" list, where it
+    named the surprise and could be put back on their feed (review of PR 828).
+    Looked up from the pot, so lines written before this check are covered."""
+    if not str(row.get("kind") or "").startswith("pot_") or not row.get("ref"):
+        return False
+    pot = await database["gift_pots"].find_one(
+        {"pot_id": row["ref"], "family_id": row.get("family_id")}, {"_id": 0, "for_user_id": 1})
+    return bool(pot and uid and pot.get("for_user_id") == uid)
+
+
 def public_activity(row: dict) -> dict:
     return {
         "activity_id": row["activity_id"],
@@ -4093,7 +4105,8 @@ async def send_new_card_alert(family_id: str, card: dict, created_by_user_id: Op
 
 async def send_coparent_alert(family_id: str, title: str, body: str, data_type: str,
                               created_by_user_id: Optional[str] = None,
-                              member_id: Optional[str] = None):
+                              member_id: Optional[str] = None,
+                              card: Optional[dict] = None):
     """Notify the OTHER family members when a co-parent does something worth
     seeing (a note, an announcement, …) — the two-sided pull that makes a shared
     household app worth opening daily. Respects each user's household-alert
@@ -4111,6 +4124,10 @@ async def send_coparent_alert(family_id: str, title: str, body: str, data_type: 
     for account in await _family_accounts(database, family_id):
         uid = account.get("user_id")
         if not uid or (created_by_user_id and uid == created_by_user_id):
+            continue
+        # About a card: only to people who may open it. A child's chore that
+        # is the parents' business is not a helper's lock-screen news.
+        if card is not None and not _card_visible_to(card, uid):
             continue
         await send_push_to_user(
             database, uid,
@@ -10326,7 +10343,7 @@ async def list_hidden_activity(user=Depends(require_user)):
         {"_id": 0},
     ).sort("created_at", -1).limit(50)
     async for row in cursor:
-        if not _activity_visible_to(row, me):
+        if not _activity_visible_to(row, me) or await _a_surprise_for(database, row, me):
             continue
         rows.append(public_activity(row))
     return rows
@@ -10337,6 +10354,10 @@ async def unhide_activity(activity_id: str, user=Depends(require_user)):
     """Put a line you hid back on your Home. Nobody else's view changes."""
     database = get_db()
     me = user["user_id"]
+    row = await database["activity"].find_one(
+        {"activity_id": activity_id, "family_id": user["family_id"]}, {"_id": 0})
+    if row and await _a_surprise_for(database, row, me):
+        raise HTTPException(status_code=404, detail="Not found")
     result = await database["activity"].update_one(
         {"activity_id": activity_id, "family_id": user["family_id"], "hidden_by": me},
         {"$pull": {"hidden_by": me}},
@@ -10806,6 +10827,7 @@ async def teen_finish_task(card_id: str, teen=Depends(require_teen)):
             "teen_approval",
             created_by_user_id=user["user_id"],
             member_id=(teen_row or {}).get("member_id"),
+            card=card,
         )
     except Exception as e:
         log.warning("teen approval alert failed: %s", e)
@@ -11752,7 +11774,9 @@ async def kid_finish_chore(card_id: str, child=Depends(require_child)):
     already = claim.matched_count == 0
     await log_activity(database, {"family_id": child["family_id"], "user_id": None,
                                   "name": member.get("name") or ""},
-                       "task_done", card.get("title", ""))
+                       "task_done", card.get("title", ""),
+                       shared=card.get("shared") is not False, ref=card_id,
+                       visible_to=card.get("visible_to"))
     # Tell the parents a star is waiting on them. Without this the child ticks a
     # chore and it sits in a list nobody knows to open — which for a child is
     # indistinguishable from the tick not working.
@@ -11766,6 +11790,7 @@ async def kid_finish_chore(card_id: str, child=Depends(require_child)):
                 (f"“{title}” — approve their stars?" if title else "Approve their stars?"),
                 "teen_approval",
                 member_id=member.get("member_id"),
+                card=card,
             )
         except Exception as e:
             log.warning("kid approval alert failed: %s", e)
@@ -13655,11 +13680,19 @@ async def update_card(card_id: str, payload: CardPatchIn, user=Depends(require_u
         await database["cards"].update_one({"card_id": card_id}, {"$set": changes})
     updated = await database["cards"].find_one({"card_id": card_id}, {"_id": 0})
     if "visible_to" in changes:
-        # The feed lines about this card follow who may now see it.
+        # The feed lines about this card follow who may now see it. A card
+        # made private takes its lines with it: only their own actor sees a
+        # private line, which is the creator. Unscoped, they would be the
+        # whole household's again (review of PR 828).
         vis = changes["visible_to"]
+        if not (updated or {}).get("shared"):
+            update = {"$set": {"shared": False}}
+        elif vis is not None:
+            update = {"$set": {"visible_to": vis}}
+        else:
+            update = {"$unset": {"visible_to": ""}}
         await database["activity"].update_many(
-            {"family_id": card["family_id"], "ref": card_id},
-            {"$set": {"visible_to": vis}} if vis is not None else {"$unset": {"visible_to": ""}})
+            {"family_id": card["family_id"], "ref": card_id}, update)
 
     if changes.get("status") == "DONE" and card["status"] != "DONE":
         # A private card's title must never surface in a co-parent's feed — a

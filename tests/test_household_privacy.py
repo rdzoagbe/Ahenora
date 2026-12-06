@@ -157,6 +157,44 @@ class AJobHandedToOnePerson(unittest.TestCase):
         run(server.create_card(server.CardIn(title="Buy bread"), user=dict(ROLAND)))
         self.assertEqual(sorted({p[0] for p in self.pushes}), ["u2", "u3"])
 
+    # ---- found by the review of PR 828 -----------------------------------------
+
+    def test_making_the_job_private_does_not_hand_its_lines_to_everyone(self):
+        row = self.handed_to_kim()
+        run(server.update_card(row["card_id"], server.CardPatchIn(assignee="", shared=False),
+                               user=dict(ROLAND)))
+        self.assertNotIn(JOB, self.feed(SAM))
+        self.assertNotIn(JOB, self.feed(KIM))
+        self.assertIn(JOB, self.feed(ROLAND))
+
+    def test_a_childs_finished_chore_is_announced_only_to_who_may_see_it(self):
+        run(self.db["family_members"].insert_one({
+            "member_id": "m_ama", "family_id": "fam1", "name": "Ama", "role": "Child",
+            "stars": 0, "pin_hash": server.sha256("1234")}))
+        run(self.db["family_members"].update_one({"member_id": "mu1"},
+                                                 {"$set": {"pin_hash": server.sha256("9999")}}))
+        card = run(server.create_card(server.CardIn(title=JOB, assignee="Ama"), user=dict(ROLAND)))
+        self.pushes.clear()
+        token = run(server.start_kid_session(
+            server.ChildSessionIn(member_id="m_ama", pin="1234"), user=dict(ROLAND)))["session_token"]
+        child = run(server.require_child(authorization=f"Bearer {token}"))
+        run(server.kid_finish_chore(card["card_id"], child=child))
+        self.assertEqual(sorted({p[0] for p in self.pushes}), ["u1", "u2"])
+        self.assertNotIn(JOB, self.feed(SAM))
+        self.assertIn(JOB, self.feed(KIM))
+
+    def test_a_surprise_pot_stays_out_of_the_celebrants_hidden_list(self):
+        run(self.db["gift_pots"].insert_one({"pot_id": "pot1", "family_id": "fam1",
+                                             "title": "Kim's 40th", "for_user_id": "u2"}))
+        run(server.log_activity(self.db, dict(ROLAND), "pot_pledge", "Kim's 40th", 20,
+                                ref="pot1", hidden_by=["u2"]))
+        self.assertEqual(run(server.list_hidden_activity(user=dict(KIM))), [])
+        line = run(self.db["activity"].find_one({"ref": "pot1"}, {"_id": 0}))
+        with self.assertRaises(server.HTTPException):
+            run(server.unhide_activity(line["activity_id"], user=dict(KIM)))
+        self.assertNotIn("Kim's 40th", self.feed(KIM))
+        self.assertIn("Kim's 40th", self.feed(SAM))
+
 
 if __name__ == "__main__":
     unittest.main()
