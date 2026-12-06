@@ -2991,6 +2991,17 @@ def invite_member_role(invite: Optional[dict]) -> str:
     return raw[:32] or "Parent"
 
 
+async def _is_household_parent(database, user: dict) -> bool:
+    """Whether this account is a parent of its household, by its member row.
+    A founder whose row predates user_id linkage has none; an adult account
+    that is neither a teen nor a helper is then the owner."""
+    row = await database["family_members"].find_one(
+        {"family_id": user.get("family_id"), "user_id": user.get("user_id")}, {"_id": 0, "role": 1})
+    if row is None:
+        return not (user.get("is_teen") or user.get("is_helper"))
+    return _is_parent_role(row.get("role"))
+
+
 def _is_parent_role(role: Optional[str]) -> bool:
     """A parent-level adult: the founder and any co-parent. Everyone else —
     a child, or a grandparent/nanny invited as a family member — is not."""
@@ -4126,8 +4137,11 @@ async def send_coparent_alert(family_id: str, title: str, body: str, data_type: 
         if not uid or (created_by_user_id and uid == created_by_user_id):
             continue
         # About a card: only to people who may open it. A child's chore that
-        # is the parents' business is not a helper's lock-screen news.
-        if card is not None and not _card_visible_to(card, uid):
+        # is the parents' business is not a helper's lock-screen news. The
+        # parents always hear: they are the ones asked to approve, including
+        # for a teen's own private task.
+        if (card is not None and not _card_visible_to(card, uid)
+                and not _is_parent_role(account.get("role"))):
             continue
         await send_push_to_user(
             database, uid,
@@ -10847,8 +10861,14 @@ async def teen_approvals(user=Depends(require_user)):
     """Tasks a teen finished that are waiting for a parent to award the star."""
     database = get_db()
     rows = []
+    parent = await _is_household_parent(database, user)
     async for card in database["cards"].find(
         {"family_id": user["family_id"], "teen_star_status": "pending"}, {"_id": 0}):
+        # The parents answer every one; anyone else only for a task they may
+        # open (review of PR 828: a helper read the titles of the parents'
+        # tasks here, whatever the feed and the pushes held back).
+        if not parent and not _card_visible_to(card, user["user_id"]):
+            continue
         rows.append({
             "card_id": card["card_id"],
             "title": card.get("title") or "",
@@ -10882,6 +10902,11 @@ async def resolve_teen_approval(card_id: str, payload: TeenApprovalIn, user=Depe
     if card_id.startswith(JOB_APPROVAL_PREFIX):
         return await _resolve_kid_job(database, card_id[len(JOB_APPROVAL_PREFIX):], payload, user)
     new_status = "approved" if payload.approve else "declined"
+    if not await _is_household_parent(database, user):
+        seen = await database["cards"].find_one(
+            {"card_id": card_id, "family_id": user["family_id"]}, {"_id": 0})
+        if not seen or not _card_visible_to(seen, user["user_id"]):
+            raise HTTPException(status_code=404, detail="Nothing to approve")
     # Claim the pending card atomically: the status flip IS the guard, so two
     # near-simultaneous taps can't both award the star (only the first matches).
     claim = await database["cards"].update_one(

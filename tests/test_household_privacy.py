@@ -195,6 +195,27 @@ class AJobHandedToOnePerson(unittest.TestCase):
         self.assertNotIn("Kim's 40th", self.feed(KIM))
         self.assertIn("Kim's 40th", self.feed(SAM))
 
+    def test_parents_hear_about_a_teens_own_private_task(self):
+        run(self.db["users"].insert_one({"user_id": "u4", "family_id": "fam1", "name": "Tia",
+                                         "is_teen": True, "language": "en"}))
+        run(self.db["family_members"].insert_one({"member_id": "mu4", "family_id": "fam1",
+                                                  "user_id": "u4", "name": "Tia", "role": "teen"}))
+        card = {"card_id": "t1", "family_id": "fam1", "title": "Tia private", "shared": False,
+                "created_by_user_id": "u4"}
+        run(server.send_coparent_alert("fam1", "Tia finished a task", "x", "teen_approval",
+                                       created_by_user_id="u4", card=card))
+        self.assertEqual(sorted(p[0] for p in self.pushes), ["u1", "u2"])
+
+    def test_the_approval_list_keeps_the_parents_tasks_from_a_helper(self):
+        row = self.handed_to_kim()
+        run(self.db["cards"].update_one({"card_id": row["card_id"]},
+                                        {"$set": {"teen_star_status": "pending"}}))
+        self.assertEqual(run(server.teen_approvals(user=dict(SAM)))["approvals"], [])
+        with self.assertRaises(server.HTTPException):
+            run(server.resolve_teen_approval(row["card_id"], server.TeenApprovalIn(approve=False),
+                                             user=dict(SAM)))
+        self.assertEqual([a["title"] for a in run(server.teen_approvals(user=dict(KIM)))["approvals"]], [JOB])
+
 
 if __name__ == "__main__":
     unittest.main()
