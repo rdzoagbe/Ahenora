@@ -667,9 +667,9 @@ export default function Onboarding() {
             <PressScale testID="onboarding-skip" onPress={skip} disabled={finishing} style={styles.skipBtn}>
               <Text style={[styles.skipText, { color: theme.colors.textMuted }]}>{t('ob_skip_for_now')}</Text>
             </PressScale>
-          ) : (
-            <View style={{ flex: 1 }} />
-          )}
+          ) : null /* The last step's button takes the whole row: a spacer here
+                       halved it, and "Aller au tableau de bord" was clipped
+                       against its rounded ends. */}
 
           {current === 'plan' ? null : (
           <PressScale
@@ -739,10 +739,10 @@ const createStyles = (c: any) =>
     readyIcon: { width: 84, height: 84, borderRadius: 9999, alignItems: 'center', justifyContent: 'center', marginBottom: 22 },
     chips: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 22 },
     footer: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
-    skipBtn: { paddingVertical: 14, paddingHorizontal: 10 },
+    skipBtn: { paddingVertical: 14, paddingHorizontal: 10, flexShrink: 1 },
     skipText: { fontFamily: 'Figtree_600SemiBold', fontSize: 14 },
-    nextBtn: { flex: 1, height: 54, borderRadius: 9999, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-    nextText: { fontFamily: 'Figtree_700Bold', fontSize: 15 },
+    nextBtn: { flex: 1, minHeight: 54, paddingHorizontal: 16, borderRadius: 9999, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+    nextText: { fontFamily: 'Figtree_700Bold', fontSize: 15, flexShrink: 1, textAlign: 'center' },
     livingRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 14, borderRadius: 16, borderWidth: 1 },
     choreList: { marginTop: 10, gap: 8 },
     choreRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 14, borderWidth: 1 },

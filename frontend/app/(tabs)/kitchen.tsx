@@ -12,7 +12,7 @@ import { SpendingView } from '../../src/components/SpendingView';
 import { PressScale } from '../../src/components/PressScale';
 import { KeyboardAwareScrollView } from '../../src/components/KeyboardAwareScrollView';
 import { WindowedList } from '../../src/components/WindowedList';
-import { localeFor } from '../../src/utils/date';
+import { localeFor, displayLocale } from '../../src/utils/date';
 import KeyboardAwareBottomSheet from '../../src/components/KeyboardAwareBottomSheet';
 import AppToast from '../../src/components/AppToast';
 import { useToast } from '../../src/hooks/useToast';
@@ -1456,7 +1456,7 @@ export default function Kitchen() {
 
   const histDate = (iso: string) => {
     const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString([], { day: '2-digit', month: 'short' });
+    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(displayLocale(lang), { day: '2-digit', month: 'short' });
   };
 
 

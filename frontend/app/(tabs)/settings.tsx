@@ -127,9 +127,9 @@ function HubRow({ styles, ui, testID, icon, title, sub, value, open, onPress }: 
         {/* Two lines, not one: "Household and co-parents" beside "1 adult · 1 child"
             must not become "Household and co…" to make room for its value. */}
         <Text style={styles.hubTitle} numberOfLines={2}>{title}</Text>
-        {sub ? <Text style={styles.hubSub} numberOfLines={1}>{sub}</Text> : null}
+        {sub ? <Text style={styles.hubSub} numberOfLines={2}>{sub}</Text> : null}
       </View>
-      {value ? <Text style={styles.hubValue} numberOfLines={1}>{value}</Text> : null}
+      {value ? <Text style={styles.hubValue} numberOfLines={2}>{value}</Text> : null}
       {open === undefined ? <ChevronRight color={ui.muted} size={18} /> : <Chevron open={open} />}
     </PressScale>
   );
@@ -1598,7 +1598,7 @@ const createStyles = (ui: UIColors) => StyleSheet.create({
   hubRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 11 },
   hubTitle: { color: ui.text, fontFamily: 'Figtree_700Bold', fontSize: 15.5 },
   hubSub: { color: ui.muted, fontFamily: 'Figtree_500Medium', fontSize: 12.5, marginTop: 1 },
-  hubValue: { color: ui.muted, fontFamily: 'Figtree_600SemiBold', fontSize: 14, maxWidth: '42%' },
+  hubValue: { color: ui.muted, fontFamily: 'Figtree_600SemiBold', fontSize: 14, maxWidth: '42%', flexShrink: 1, textAlign: 'right' },
   inset: { paddingBottom: 8 },
   searchWrap: {
     flexDirection: 'row',

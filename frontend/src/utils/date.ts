@@ -19,6 +19,13 @@ export function localDayIso(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+/** The locale for a date shown to the reader. English keeps the phone's own
+ *  format (day/month order, 24-hour clock), as these screens did before
+ *  following the app's language; other languages use that language. */
+export function displayLocale(lang?: string): string | undefined {
+  return !lang || lang === 'en' ? undefined : localeFor(lang);
+}
+
 export function localeFor(lang?: string): string {
   switch (lang) {
     case 'es': return 'es-ES';
