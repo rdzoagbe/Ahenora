@@ -2406,9 +2406,11 @@ export const api = {
       '/auth/request-password-reset', { method: 'POST', body: { email } }),
   resetPassword: (data: { email: string; code: string; new_password: string }) =>
     request<{ user: User; session_token: string }>('/auth/reset-password', { method: 'POST', body: data }),
-  sendEmailCode: () =>
-    request<{ ok: boolean; already_confirmed?: boolean; sent?: boolean; email_configured?: boolean }>(
-      '/auth/email/send-code', { method: 'POST' }),
+  // auto: the app's own send when the card first shows; the server then keeps
+  // a code that is still valid instead of replacing the one in the inbox.
+  sendEmailCode: (auto = false) =>
+    request<{ ok: boolean; already_confirmed?: boolean; sent?: boolean; kept?: boolean; email_configured?: boolean }>(
+      '/auth/email/send-code', auto ? { method: 'POST', body: { auto: true } } : { method: 'POST' }),
   confirmEmailCode: (code: string) =>
     request<{ ok: boolean; user: User }>('/auth/email/confirm', { method: 'POST', body: { code } }),
   logout: () => {
