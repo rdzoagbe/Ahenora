@@ -66,6 +66,7 @@ import { allowanceDue, childTileLine, headerFaces, headerShowsFaces, needsFace, 
 import FamilyFaces from '../../src/components/FamilyFaces';
 import FacePickerSheet from '../../src/components/FacePickerSheet';
 import { api, logEvent, ActivityEntry, AllowanceConfig, AllowanceTxn, ChatThreadSummary, Chore, FamilyMember, Redemption, Reward, Routine, StarTransaction } from '../../src/api';
+import { isParentRole } from '../../src/household';
 import { usePremiumGate, LockBadge, PremiumPreviewBanner } from '../../src/components/PremiumGate';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { logger } from '../../src/logger';
@@ -502,7 +503,7 @@ export default function Kids() {
   // function means the groups cannot quietly drift apart.
   const renderTile = useCallback((m: FamilyMember) => {
               const roleLc = (m.role || '').toLowerCase();
-              const isParent = roleLc === 'parent' || roleLc === 'co-parent';
+              const isParent = isParentRole(roleLc);
               const isHelper = roleLc === 'helper';
               const isKid = roleLc === 'child' || roleLc === 'teen';
               // Invited, but never actually signed in. The server has always
