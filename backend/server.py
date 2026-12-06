@@ -22331,7 +22331,9 @@ async def create_chore(body: ChoreIn, user: dict = Depends(require_user), databa
         "assigned_members": body.assigned_members,
         "current_assignee": body.assigned_members[0] if body.assigned_members else None,
         "rotate": body.rotate,
-        "star_reward": max(0, int(body.star_reward or 0)),
+        # 20 is the most an approval can pay (resolve clamps to it), so a chore
+        # never promises a child more than the grown-up can award.
+        "star_reward": max(0, min(20, int(body.star_reward or 0))),
         "last_rotated": utcnow(),
         "created_at": utcnow(),
     }

@@ -12,3 +12,16 @@ export function starChoicesFor(stars?: number): { choices: number[]; main: numbe
   const choices = Array.from(new Set<number>([...STAR_CHOICES, ...(worth ? [worth] : [])])).sort((a, b) => a - b);
   return { choices, main: worth ?? 3 };
 }
+
+/**
+ * At most `limit` of those choices, always keeping the job's own value, then
+ * the nearest others. Android shows only three buttons in a dialog (Cancel
+ * plus two), so Cancel + 1/3/4/5 dropped the 4 a child had been promised.
+ */
+export function dialogStarChoices(stars: number | undefined, limit: number): number[] {
+  const { choices, main } = starChoicesFor(stars);
+  if (choices.length <= limit) return choices;
+  const rest = choices.filter((n) => n !== main)
+    .sort((a, b) => Math.abs(a - main) - Math.abs(b - main) || b - a);
+  return [main, ...rest.slice(0, Math.max(0, limit - 1))].sort((a, b) => a - b);
+}

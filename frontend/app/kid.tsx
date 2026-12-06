@@ -266,6 +266,17 @@ export default function KidScreen() {
             {saveNote ? (
               <Text testID="kid-save-note" style={[styles.noteText, { color: ui.danger, textAlign: 'center' }]}>{saveNote}</Text>
             ) : null}
+            {/* A reload that fails after a tap (no signal) left the list stale
+                with nothing to tap: offer the same retry as the first load. */}
+            {loadFailed ? (
+              <View style={{ alignItems: 'center', gap: 8 }} testID="kid-reload-failed">
+                <Text style={[styles.noteText, { color: ui.danger, textAlign: 'center' }]}>{t('kid_couldnt_load')}</Text>
+                <PressScale testID="kid-reload-retry" accessibilityRole="button" onPress={() => { setLoadFailed(false); load(); }}
+                  style={{ backgroundColor: ui.orange, borderRadius: 22, paddingHorizontal: 24, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+                  <Text style={{ fontFamily: 'Figtree_800ExtraBold', fontSize: 15, color: '#FFFFFF' }}>{t('retry')}</Text>
+                </PressScale>
+              </View>
+            ) : null}
 
             {notes.length > 0 ? (
               <View style={{ gap: 8 }}>

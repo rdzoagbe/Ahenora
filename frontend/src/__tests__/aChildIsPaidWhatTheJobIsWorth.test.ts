@@ -11,7 +11,7 @@
 import fs from 'fs';
 import path from 'path';
 
-import { STAR_CHOICES, starChoicesFor } from '../starChoices';
+import { STAR_CHOICES, dialogStarChoices, starChoicesFor } from '../starChoices';
 import { cleanMoney, moneyValue } from '../moneyInput';
 import { shouldLeaveKidMode } from '../kidLoad';
 import { TRANSLATIONS } from '../i18n';
@@ -33,6 +33,24 @@ describe('approving a job offers what it is worth', () => {
     expect(read('src', 'components', 'HomeApprovals.tsx')).toContain('starChoicesFor(r.stars)');
     expect(read('app', '(tabs)', 'kids.tsx')).toContain('approveWithStars(a.card_id, a.stars)');
   });
+  it('never offers more than an Android dialog shows, and keeps the job’s value', () => {
+    // Android keeps 3 buttons: Cancel plus two choices.
+    expect(dialogStarChoices(4, 2)).toEqual([4, 5]);
+    expect(dialogStarChoices(2, 2)).toEqual([2, 3]);
+    expect(dialogStarChoices(undefined, 2)).toEqual([3, 5]);
+    expect(dialogStarChoices(12, 2)).toEqual([5, 12]);
+    for (let n = 0; n <= 25; n += 1) {
+      const out = dialogStarChoices(n, 2);
+      expect(out.length).toBeLessThanOrEqual(2);
+      expect(out).toContain(starChoicesFor(n).main);
+    }
+    expect(dialogStarChoices(4, 9)).toEqual([1, 3, 4, 5]);
+    const kids = read('app', '(tabs)', 'kids.tsx');
+    expect(kids).toContain("dialogStarChoices(worth, Platform.OS === 'android' ? 2 : 9)");
+  });
+  it('caps a new chore at 20 stars, the most an approval can pay', () => {
+    expect(read('app', '(tabs)', 'kids.tsx')).toContain("Math.min(20, Math.max(0, parseInt(choreStars || '0', 10) || 0))");
+  });
 });
 
 describe('pocket money keeps its decimals', () => {
@@ -42,6 +60,8 @@ describe('pocket money keeps its decimals', () => {
     expect(cleanMoney('5.5.0')).toBe('5.50');
     expect(cleanMoney('5.505')).toBe('5.50');
     expect(cleanMoney('€ 7')).toBe('7');
+    expect(cleanMoney('1,234.50')).toBe('1234.50');
+    expect(cleanMoney('1.234,50')).toBe('1234.50');
   });
   it('reads the amount it stands for', () => {
     expect(moneyValue('5.50')).toBe(5.5);
@@ -50,6 +70,8 @@ describe('pocket money keeps its decimals', () => {
     expect(moneyValue('10')).toBe(10);
     expect(Number.isNaN(moneyValue(''))).toBe(true);
     expect(Number.isNaN(moneyValue('.'))).toBe(true);
+    expect(moneyValue('.5')).toBe(0.5);
+    expect(moneyValue(cleanMoney('1,234.50'))).toBe(1234.5);
   });
   it('is what the allowance sheet uses', () => {
     const kids = read('app', '(tabs)', 'kids.tsx');
@@ -72,6 +94,8 @@ describe('kid mode ends only when the session is gone', () => {
     expect(kid).toContain('if (shouldLeaveKidMode(e)) {');
     expect(kid).toContain('setLoadFailed(true);');
     expect(kid).toContain('testID="kid-load-retry"');
+    // A reload that fails after a tap, with the list already on screen.
+    expect(kid).toContain('testID="kid-reload-retry"');
   });
   it('says so in every language', () => {
     (Object.keys(TRANSLATIONS) as (keyof typeof TRANSLATIONS)[]).forEach((lang) => {

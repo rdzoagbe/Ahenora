@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { starChoicesFor } from '../../src/starChoices';
+import { dialogStarChoices } from '../../src/starChoices';
 import { cleanMoney, moneyValue } from '../../src/moneyInput';
 import { starReasonText } from '../../src/starReason';
 import {
@@ -920,7 +920,8 @@ export default function Kids() {
   const approveWithStars = (cardId: string, worth?: number) => {
     Alert.alert(t('teen_approve_title'), t('teen_approve_msg'), [
       { text: t('cancel'), style: 'cancel' },
-      ...starChoicesFor(worth).choices.map((n) => (
+      // Android keeps only 3 buttons: Cancel plus two choices.
+      ...dialogStarChoices(worth, Platform.OS === 'android' ? 2 : 9).map((n) => (
         { text: `${n} ⭐`, onPress: () => resolveApproval(cardId, true, n) })),
     ]);
   };
@@ -1620,7 +1621,8 @@ export default function Kids() {
   const createChore = useCallback(async () => {
     const title = choreTitle.trim();
     if (!title) { showToast(t('kids_chore_title_required'), 'error'); return; }
-    const stars = Math.max(0, parseInt(choreStars || '0', 10) || 0);
+    // 20 is the most a grown-up can award for one job, so a chore cannot promise more.
+    const stars = Math.min(20, Math.max(0, parseInt(choreStars || '0', 10) || 0));
     if (choreMembers.length === 0) { showToast(t('kids_chore_who_required'), 'error'); return; }
     setSaving(true);
     try {

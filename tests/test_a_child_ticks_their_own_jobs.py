@@ -172,3 +172,20 @@ class AChildTicksTheirOwnJobs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAVE, "backend deps not installed")
+class TestAChoreCannotPromiseMoreThanAnApprovalPays(unittest.IsolatedAsyncioTestCase):
+    """An approval pays at most 20 stars, so a chore set at 25 showed "+25" to
+    the child and could never be paid it. The server caps it on creation."""
+
+    async def test_a_chore_is_capped_at_twenty_stars(self):
+        db = FakeDatabase()
+        parent = {"user_id": "u1", "family_id": "f1", "role": "Parent"}
+        out = await server.create_chore(
+            server.ChoreIn(title="Wash the car", frequency="weekly",
+                           assigned_members=["m1"], rotate=False, star_reward=25),
+            user=parent, database=db)
+        self.assertEqual(out["star_reward"], 20)
+        stored = await db["chores"].find_one({"chore_id": out["chore_id"]})
+        self.assertEqual(stored["star_reward"], 20)
