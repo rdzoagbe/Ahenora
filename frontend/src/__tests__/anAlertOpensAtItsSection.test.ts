@@ -35,4 +35,17 @@ describe('an alert opens the admin page at its section', () => {
     expect(src).toMatch(/onTouchStart=\{stopFollowing\}/);
     expect(src).toMatch(/setTimeout\(stopFollowing, FOLLOW_MS\)/);
   });
+
+  it('counts the quiet spell from the last time the page grew, up to a cap', () => {
+    // A window counted from the first layout let go while a slow report was
+    // still on its way, and Billing ended up below the screen (2026-12-06).
+    expect(src).toMatch(/if \(followStop\.current\) clearTimeout\(followStop\.current\);\s*followStop\.current = setTimeout\(stopFollowing, FOLLOW_MS\)/);
+    expect(src).toMatch(/now - followStart\.current > FOLLOW_MAX_MS/);
+    expect(src).not.toMatch(/if \(!followStop\.current\) followStop\.current = setTimeout/);
+  });
+
+  it('only the newest measurement moves the page', () => {
+    expect(src).toMatch(/const seq = \+\+followSeq\.current;/);
+    expect(src).toMatch(/if \(following\.current && seq === followSeq\.current\)/);
+  });
 });
