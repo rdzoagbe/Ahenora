@@ -2065,7 +2065,7 @@ export default function Kids() {
                           English possessive 's has no equivalent in fr/es/de,
                           where it reads "Les étoiles de X". */}
                       <View style={styles.walletLabelRow}>
-                        <Text style={styles.walletLabel} numberOfLines={1}>{t('kids_childs_stars', { name: activeChild.name })}</Text>
+                        <Text style={styles.walletLabel} numberOfLines={2}>{t('kids_childs_stars', { name: activeChild.name })}</Text>
                         {/* Beside the name, because it manages the child. The
                             pencil below sits beside the balance, because that
                             is what it corrects. */}
@@ -2754,8 +2754,8 @@ export default function Kids() {
                   <View key={chore.chore_id} style={styles.featureRow}>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.featureRowTitle} numberOfLines={1}>{chore.title}</Text>
-                      <Text style={styles.featureRowSub} numberOfLines={1}>
-                        {chore.current_assignee ? memberName(chore.current_assignee) : t('kids_unassigned')} · {chore.frequency}
+                      <Text style={styles.featureRowSub} numberOfLines={2}>
+                        {chore.current_assignee ? memberName(chore.current_assignee) : t('kids_unassigned')} · {chore.frequency === 'weekly' ? t('kids_chore_weekly') : t('kids_chore_daily')}
                         {chore.star_reward ? ` · ${t('kids_worth', { n: chore.star_reward })}` : ''}
                       </Text>
                     </View>
@@ -3645,7 +3645,9 @@ const createStyles = (ui: UIColors) => StyleSheet.create({
   walletAvatarIllus: { width: 52, height: 52, borderRadius: 99, overflow: 'hidden' },
   walletAvatarText: { fontFamily: 'Figtree_800ExtraBold', fontSize: 20 },
   walletLabel: { color: ui.muted, fontFamily: 'Figtree_600SemiBold', fontSize: 13, flexShrink: 1 },
-  walletLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  // Wraps: the Manage pill drops under the label rather than squeezing it to
+  // "Les étoil…" beside it (review of 2026-12-06).
+  walletLabelRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   // A findable control, not a lone grey ⋯. Setting a child's age (and PIN, and
   // teen invite) lives behind this, so it says "Manage" in a tinted pill rather
   // than hiding behind three dots nobody reads as a button.

@@ -10,12 +10,22 @@ interface Props {
   onClose: () => void;
 }
 
-const OPTIONS: { code: Lang; label: string; native: string }[] = [
-  { code: 'en', label: 'English', native: 'English' },
-  { code: 'es', label: 'Spanish', native: 'Español' },
-  { code: 'fr', label: 'French', native: 'Français' },
-  { code: 'de', label: 'German', native: 'Deutsch' },
+const OPTIONS: { code: Lang; native: string }[] = [
+  { code: 'en', native: 'English' },
+  { code: 'es', native: 'Español' },
+  { code: 'fr', native: 'Français' },
+  { code: 'de', native: 'Deutsch' },
 ];
+
+// Each language's name in the language the app is showing, under its own
+// name. It was always English ("Spanish", "French"), so a French screen
+// carried three English words (review of 2026-12-06).
+const NAME_IN: Record<Lang, Record<Lang, string>> = {
+  en: { en: 'English', es: 'Spanish', fr: 'French', de: 'German' },
+  es: { en: 'Inglés', es: 'Español', fr: 'Francés', de: 'Alemán' },
+  fr: { en: 'Anglais', es: 'Espagnol', fr: 'Français', de: 'Allemand' },
+  de: { en: 'Englisch', es: 'Spanisch', fr: 'Französisch', de: 'Deutsch' },
+};
 
 export function LanguageModal({ visible, onClose }: Props) {
   const { t, lang, setLang, theme } = useStore();
@@ -51,7 +61,7 @@ export function LanguageModal({ visible, onClose }: Props) {
               >
                 <View>
                   <Text style={[styles.native, { color: c.text }]}>{o.native}</Text>
-                  <Text style={[styles.label, { color: c.textMuted }]}>{o.label}</Text>
+                  <Text style={[styles.label, { color: c.textMuted }]}>{(NAME_IN[lang] || NAME_IN.en)[o.code]}</Text>
                 </View>
                 {selected ? <Check color={c.success} size={18} /> : null}
               </PressScale>
