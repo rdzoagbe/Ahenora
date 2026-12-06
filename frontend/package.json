@@ -128,11 +128,11 @@
     "@expo/fingerprint": {
       "minimatch": "^11.0.10"
     },
-    "test-exclude@6": {
-      "glob": "^7.2.3"
-    },
     "babel-plugin-istanbul@6": {
-      "test-exclude": "^7.0.1"
+      "test-exclude": {
+        ".": "^7.0.1",
+        "minimatch": "^11.0.10"
+      }
     }
   }
 }
