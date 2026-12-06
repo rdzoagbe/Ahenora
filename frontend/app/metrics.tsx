@@ -84,6 +84,12 @@ function lastSeenLabel(iso: string | null): string {
 // reports above it arrive. Long enough for a slow connection, short enough
 // that the page is never moved under somebody who has started reading.
 const FOLLOW_MS = 8000;
+// The quiet spell above is counted from the LAST time the page grew, not from
+// the first: on a slow device a report can still land after 8 s, and a window
+// counted from the start let go just before it pushed Billing off the screen
+// (browser checks of 2026-12-06, ending 700-1000 px down). Capped, so a page
+// that never settles is not chased for ever.
+const FOLLOW_MAX_MS = 30000;
 
 const AT_RISK_EVENTS = new Set(['BILLING_ISSUE', 'CANCELLATION']);
 
@@ -190,6 +196,19 @@ export default function MetricsScreen() {
     params?.billing ? 'billing' : params?.support ? 'support' : null;
   const following = useRef(true);
   const followStop = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const followStart = useRef<number | null>(null);
+  // Each measurement is numbered: two can be in flight while the page grows,
+  // and the older one finishing last would scroll back to where the section
+  // used to be.
+  const followSeq = useRef(0);
+  // Reports still on their way. The page goes on following while any is: one
+  // slow report above the section, landing after a quiet spell, would push it
+  // away (review of the fix). The cap still applies.
+  const pendingLoads = useRef(0);
+  const track = useCallback(<T,>(request: Promise<T>): Promise<T> => {
+    pendingLoads.current += 1;
+    return request.finally(() => { pendingLoads.current -= 1; });
+  }, []);
   const topRef = useRef<View>(null);
   const billingRef = useRef<View>(null);
   const supportRef = useRef<View>(null);
@@ -203,17 +222,32 @@ export default function MetricsScreen() {
     const section = jumpTo === 'billing' ? billingRef.current : supportRef.current;
     const top = topRef.current;
     if (!section || !top) return;
-    if (!followStop.current) followStop.current = setTimeout(stopFollowing, FOLLOW_MS);
+    const now = Date.now();
+    if (followStart.current === null) followStart.current = now;
+    if (now - followStart.current > FOLLOW_MAX_MS) { stopFollowing(); return; }
+    if (followStop.current) clearTimeout(followStop.current);
+    const quiet = () => {
+      const started = followStart.current ?? Date.now();
+      if (pendingLoads.current > 0 && Date.now() - started < FOLLOW_MAX_MS) {
+        followStop.current = setTimeout(quiet, FOLLOW_MS);
+      } else {
+        stopFollowing();
+      }
+    };
+    followStop.current = setTimeout(quiet, FOLLOW_MS);
+    const seq = ++followSeq.current;
     top.measureInWindow((_x, topY) => {
       section.measureInWindow((_sx, sectionY) => {
-        if (!following.current) return;
+        if (!following.current || seq !== followSeq.current) return;
         const y = Math.max(0, sectionY - topY);
         // Never animated, and a frame later. On Android an animated scroll
         // keeps running underneath a later correction and drags the page
         // back to the old place; and a scroll sent in the same batch as the
         // layout that grew the page is cut short at the old height.
         requestAnimationFrame(() => {
-          if (following.current) scrollRef.current?.scrollTo({ y, animated: false });
+          if (following.current && seq === followSeq.current) {
+            scrollRef.current?.scrollTo({ y, animated: false });
+          }
         });
       });
     });
@@ -236,7 +270,7 @@ export default function MetricsScreen() {
 
   const load = useCallback(async () => {
     try {
-      const res = await api.getMetricsSummary(14);
+      const res = await track(api.getMetricsSummary(14));
       setRows(res.rows || []);
       setError(null);
     } catch (e: any) {
@@ -247,37 +281,37 @@ export default function MetricsScreen() {
     }
     // OTA adoption is best-effort and separate — a failure here must not blank
     // the usage numbers above it.
-    api.getVersionAdoption().then(setAdoption).catch((e) => logger.warn('adoption load failed', e?.message || e));
+    track(api.getVersionAdoption()).then(setAdoption).catch((e) => logger.warn('adoption load failed', e?.message || e));
     // Same for subscription adoption — the "who is actually paying" readout.
-    api.getPlanAdoption().then(setPlans).catch((e) => logger.warn('plan adoption load failed', e?.message || e));
+    track(api.getPlanAdoption()).then(setPlans).catch((e) => logger.warn('plan adoption load failed', e?.message || e));
     // The per-household list behind those totals — who is on what, with a contact.
-    api.getSubscribers().then(setSubs).catch((e) => logger.warn('subscribers load failed', e?.message || e));
-    api.getSupportTickets().then(setSupport).catch((e) => logger.warn('support inbox load failed', e?.message || e));
+    track(api.getSubscribers()).then(setSubs).catch((e) => logger.warn('subscribers load failed', e?.message || e));
+    track(api.getSupportTickets()).then(setSupport).catch((e) => logger.warn('support inbox load failed', e?.message || e));
     // What the payment providers have actually told us. A sale that never
     // showed up here is the difference between "nobody bought" and "the money
     // arrived and we dropped it" — and those need opposite fixes.
-    api.getBillingEvents(40).then(setBilling).catch((e) => logger.warn('billing events load failed', e?.message || e));
+    track(api.getBillingEvents(40)).then(setBilling).catch((e) => logger.warn('billing events load failed', e?.message || e));
     // The activation + growth funnel — the "make the launch stick" scoreboard.
-    api.getMetricsFunnel(30).then(setFunnel).catch((e) => logger.warn('funnel load failed', e?.message || e));
+    track(api.getMetricsFunnel(30)).then(setFunnel).catch((e) => logger.warn('funnel load failed', e?.message || e));
     // The kids' wedge — does "chores the kids want to finish" actually land?
-    api.getKidsFunnel(30).then(setKids).catch((e) => logger.warn('kids funnel load failed', e?.message || e));
+    track(api.getKidsFunnel(30)).then(setKids).catch((e) => logger.warn('kids funnel load failed', e?.message || e));
     // Which upgrade walls households actually reach. Sixteen places in the
     // backend say "upgrade to do this" and until this existed none of them
     // left a trace, so every pricing decision was made blind.
-    api.getMetricsPaywall(30).then(setPaywall).catch((e) => logger.warn('paywall load failed', e?.message || e));
+    track(api.getMetricsPaywall(30)).then(setPaywall).catch((e) => logger.warn('paywall load failed', e?.message || e));
     // Retention, counted in ADULTS — the funnel's 2+-members number counts child
     // profiles, so it cannot answer whether a second grown-up actually stuck.
-    api.getMetricsRetention(8).then(setRetention).catch((e) => logger.warn('retention load failed', e?.message || e));
+    track(api.getMetricsRetention(8)).then(setRetention).catch((e) => logger.warn('retention load failed', e?.message || e));
     // Why invites do not land — a delivery problem and a broken join look
     // identical in the funnel's acceptance rate and need opposite fixes.
-    api.getInviteBreakdown(30).then(setInvites).catch((e) => logger.warn('invite breakdown load failed', e?.message || e));
+    track(api.getInviteBreakdown(30)).then(setInvites).catch((e) => logger.warn('invite breakdown load failed', e?.message || e));
     // probe=0 (default) — free, reports configured/plumbing state, no token cost.
-    api.getAiHealth().then(setAiHealth).catch((e) => logger.warn('ai health load failed', e?.message || e));
+    track(api.getAiHealth()).then(setAiHealth).catch((e) => logger.warn('ai health load failed', e?.message || e));
     // A silent morning has two very different causes and they look identical
     // from a phone. This separates them.
-    api.getPushHealth().then(setPushHealth).catch((e) => logger.warn('push health load failed', e?.message || e));
-    api.getTimings().then(setTimings).catch((e) => logger.warn('timings load failed', e?.message || e));
-  }, []);
+    track(api.getPushHealth()).then(setPushHealth).catch((e) => logger.warn('push health load failed', e?.message || e));
+    track(api.getTimings()).then(setTimings).catch((e) => logger.warn('timings load failed', e?.message || e));
+  }, [track]);
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
@@ -351,7 +385,9 @@ export default function MetricsScreen() {
           onScrollBeginDrag={stopFollowing}
           onTouchStart={stopFollowing}
           onContentSizeChange={follow}
-          {...(Platform.OS === 'web' ? { onWheel: stopFollowing } as object : null)}
+          {...(Platform.OS === 'web'
+            ? { onWheel: stopFollowing, onKeyDown: stopFollowing, onMouseDown: stopFollowing, onPointerDown: stopFollowing } as object
+            : null)}
           contentContainerStyle={styles.scroll}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={ui.muted} />}
         >

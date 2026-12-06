@@ -29,7 +29,7 @@ describe("the kids' funnel", () => {
 
   it('is fetched and shown on the Usage page, each line a share of the one above', () => {
     expect(API).toContain("request<KidsFunnel>(`/metrics/kids_funnel?days=${days}`)");
-    expect(METRICS).toContain('api.getKidsFunnel(30).then(setKids)');
+    expect(METRICS).toContain('track(api.getKidsFunnel(30)).then(setKids)');
     expect(METRICS).toContain('testID="kids-funnel"');
     const section = METRICS.slice(METRICS.indexOf('testID="kids-funnel"'));
     expect(section).toContain("['Named a child', kids.with_children, kids.new_households]");

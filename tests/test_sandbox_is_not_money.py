@@ -132,8 +132,11 @@ class TheWebhookReadsIt(unittest.TestCase):
         start = src.index("async def revenuecat_webhook")
         end = src.index("async def _fetch_rc_subscriber")
         body = src[start:end]
-        # Both record_billing_event calls in the handler: matched and unmatched.
-        self.assertEqual(body.count('environment=event.get("environment")'), 2)
+        # Every record_billing_event call in the handler (matched, unmatched,
+        # and another member's subscription) forwards it.
+        calls = body.count("await record_billing_event(")
+        self.assertGreaterEqual(calls, 2)
+        self.assertEqual(body.count('environment=event.get("environment")'), calls)
 
 
 if __name__ == "__main__":
