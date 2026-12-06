@@ -2196,7 +2196,8 @@ ACTIVITY_KEEP = 60
 async def log_activity(database, user: dict, kind: str, subject: str = "",
                        amount: Optional[int] = None, target: str = "",
                        shared: bool = True, ref: str = "",
-                       hidden_by: Optional[list] = None) -> None:
+                       hidden_by: Optional[list] = None,
+                       visible_to: Optional[list] = None) -> None:
     """Record who did what, for the household feed.
 
     The app could always say a task was done; it could never say by whom, so
@@ -2210,6 +2211,11 @@ async def log_activity(database, user: dict, kind: str, subject: str = "",
     household events (a member joining, the shopping list cleared) default to
     shared. `ref` links the line to the thing it describes — a card id — so
     deleting that thing can take its feed line with it.
+
+    `visible_to` narrows a shared line to the people who may see the card it
+    describes. A task handed to one person is seen by the parents and that
+    person only (review of 2026-12-06): its line in the feed must not name it
+    to a helper or a teen who cannot open it. None means the whole household.
     """
     if kind not in ACTIVITY_KINDS:
         return
@@ -2234,10 +2240,35 @@ async def log_activity(database, user: dict, kind: str, subject: str = "",
             # stays for everyone else, it just leaves your feed. Seeded here so
             # a surprise (a gift pot's celebrant) never sees the line at all.
             "hidden_by": [x for x in (hidden_by or []) if x],
+            **({"visible_to": [x for x in visible_to if x]} if visible_to is not None else {}),
             "created_at": utcnow(),
         })
     except Exception as exc:  # noqa: BLE001 — never break the caller
         log.warning("activity not recorded (%s): %s", kind, exc)
+
+
+def _activity_visible_to(row: dict, uid: Optional[str]) -> bool:
+    """Whether a feed line is for `uid`: their own, or shared and not scoped
+    away from them. Lines written before scoping carry no `visible_to` and stay
+    as they were."""
+    if row.get("actor_user_id") == uid:
+        return True
+    if row.get("shared") is False:
+        return False
+    vis = row.get("visible_to")
+    return vis is None or (uid is not None and uid in vis)
+
+
+async def _a_surprise_for(database, row: dict, uid: Optional[str]) -> bool:
+    """Whether this line is about a gift pot for `uid`. Such a line is hidden
+    from them when written, so it sat in their own "hidden" list, where it
+    named the surprise and could be put back on their feed (review of PR 828).
+    Looked up from the pot, so lines written before this check are covered."""
+    if not str(row.get("kind") or "").startswith("pot_") or not row.get("ref"):
+        return False
+    pot = await database["gift_pots"].find_one(
+        {"pot_id": row["ref"], "family_id": row.get("family_id")}, {"_id": 0, "for_user_id": 1})
+    return bool(pot and uid and pot.get("for_user_id") == uid)
 
 
 def public_activity(row: dict) -> dict:
@@ -2958,6 +2989,17 @@ def invite_member_role(invite: Optional[dict]) -> str:
         return "helper"
     raw = re.sub(r"\s+", " ", str((invite or {}).get("relationship") or "").strip())
     return raw[:32] or "Parent"
+
+
+async def _is_household_parent(database, user: dict) -> bool:
+    """Whether this account is a parent of its household, by its member row.
+    A founder whose row predates user_id linkage has none; an adult account
+    that is neither a teen nor a helper is then the owner."""
+    row = await database["family_members"].find_one(
+        {"family_id": user.get("family_id"), "user_id": user.get("user_id")}, {"_id": 0, "role": 1})
+    if row is None:
+        return not (user.get("is_teen") or user.get("is_helper"))
+    return _is_parent_role(row.get("role"))
 
 
 def _is_parent_role(role: Optional[str]) -> bool:
@@ -3970,6 +4012,8 @@ async def notify_assignment(database, actor: dict, card: dict, assignee_name: st
         target_id = await resolve_member_user_id(database, card["family_id"], assignee_name)
         if not target_id or target_id == actor.get("user_id"):
             return
+        if not _card_visible_to(card, target_id):
+            return
         target = await database["users"].find_one({"user_id": target_id}, {"_id": 0})
         lang = (target or {}).get("language") or "en"
         L = PUSH_I18N.get(lang, PUSH_I18N["en"])
@@ -4034,6 +4078,9 @@ async def notify_completion(database, actor: dict, card: dict) -> None:
         title = (card.get("title") or "").strip()
         who = actor.get("name") or "Someone"
         for account in await _other_parents(database, card["family_id"], actor.get("user_id")):
+            # A task shared with chosen people names its title only to them.
+            if not _card_visible_to(card, account["user_id"]):
+                continue
             L = await _push_lang(database, account["user_id"])
             await send_push_to_user(
                 database, account["user_id"],
@@ -4091,6 +4138,10 @@ async def send_new_card_alert(family_id: str, card: dict, created_by_user_id: Op
         uid = account.get("user_id")
         if not uid or uid in skip:
             continue
+        # The title goes on a lock screen: only to someone who may open the
+        # card (a job handed to one person is the parents' and theirs).
+        if not _card_visible_to(card, uid):
+            continue
         await send_push_to_user(
             database, uid,
             "New Ahenora card",
@@ -4102,7 +4153,8 @@ async def send_new_card_alert(family_id: str, card: dict, created_by_user_id: Op
 
 async def send_coparent_alert(family_id: str, title: str, body: str, data_type: str,
                               created_by_user_id: Optional[str] = None,
-                              member_id: Optional[str] = None):
+                              member_id: Optional[str] = None,
+                              card: Optional[dict] = None):
     """Notify the OTHER family members when a co-parent does something worth
     seeing (a note, an announcement, …) — the two-sided pull that makes a shared
     household app worth opening daily. Respects each user's household-alert
@@ -4120,6 +4172,13 @@ async def send_coparent_alert(family_id: str, title: str, body: str, data_type: 
     for account in await _family_accounts(database, family_id):
         uid = account.get("user_id")
         if not uid or (created_by_user_id and uid == created_by_user_id):
+            continue
+        # About a card: only to people who may open it. A child's chore that
+        # is the parents' business is not a helper's lock-screen news. The
+        # parents always hear: they are the ones asked to approve, including
+        # for a teen's own private task.
+        if (card is not None and not _card_visible_to(card, uid)
+                and not _is_parent_role(account.get("role"))):
             continue
         await send_push_to_user(
             database, uid,
@@ -10450,6 +10509,10 @@ async def list_activity(limit: int = 12, user=Depends(require_user)):
     database = get_db()
     me = user["user_id"]
     rows = []
+    want = max(1, min(limit, 50))
+    # Scoped lines are filtered here rather than in the query (same reason as
+    # _card_visible_to), so read past the limit: a run of lines about a job
+    # handed to someone else must not empty this person's feed.
     cursor = database["activity"].find(
         {
             "family_id": user["family_id"],
@@ -10457,9 +10520,13 @@ async def list_activity(limit: int = 12, user=Depends(require_user)):
             "$or": [{"shared": {"$ne": False}}, {"actor_user_id": me}],
         },
         {"_id": 0},
-    ).sort("created_at", -1).limit(max(1, min(limit, 50)))
+    ).sort("created_at", -1).limit(want * 4)
     async for row in cursor:
+        if not _activity_visible_to(row, me):
+            continue
         rows.append(public_activity(row))
+        if len(rows) >= want:
+            break
     return rows
 
 
@@ -10477,7 +10544,7 @@ async def delete_activity(activity_id: str, user=Depends(require_user)):
     row = await database["activity"].find_one(
         {"activity_id": activity_id, "family_id": user["family_id"]}, {"_id": 0}
     )
-    if not row:
+    if not row or (row.get("shared", True) is not False and not _activity_visible_to(row, me)):
         raise HTTPException(status_code=404, detail="Not found")
     if row.get("shared", True) is False:
         # Private: only the actor ever saw it, and only the actor may remove it.
@@ -10511,6 +10578,8 @@ async def list_hidden_activity(user=Depends(require_user)):
         {"_id": 0},
     ).sort("created_at", -1).limit(50)
     async for row in cursor:
+        if not _activity_visible_to(row, me) or await _a_surprise_for(database, row, me):
+            continue
         rows.append(public_activity(row))
     return rows
 
@@ -10520,6 +10589,10 @@ async def unhide_activity(activity_id: str, user=Depends(require_user)):
     """Put a line you hid back on your Home. Nobody else's view changes."""
     database = get_db()
     me = user["user_id"]
+    row = await database["activity"].find_one(
+        {"activity_id": activity_id, "family_id": user["family_id"]}, {"_id": 0})
+    if row and await _a_surprise_for(database, row, me):
+        raise HTTPException(status_code=404, detail="Not found")
     result = await database["activity"].update_one(
         {"activity_id": activity_id, "family_id": user["family_id"], "hidden_by": me},
         {"$pull": {"hidden_by": me}},
@@ -10989,6 +11062,7 @@ async def teen_finish_task(card_id: str, teen=Depends(require_teen)):
             "teen_approval",
             created_by_user_id=user["user_id"],
             member_id=(teen_row or {}).get("member_id"),
+            card=card,
         )
     except Exception as e:
         log.warning("teen approval alert failed: %s", e)
@@ -11008,8 +11082,14 @@ async def teen_approvals(user=Depends(require_user)):
     """Tasks a teen finished that are waiting for a parent to award the star."""
     database = get_db()
     rows = []
+    parent = await _is_household_parent(database, user)
     async for card in database["cards"].find(
         {"family_id": user["family_id"], "teen_star_status": "pending"}, {"_id": 0}):
+        # The parents answer every one; anyone else only for a task they may
+        # open (review of PR 828: a helper read the titles of the parents'
+        # tasks here, whatever the feed and the pushes held back).
+        if not parent and not _card_visible_to(card, user["user_id"]):
+            continue
         rows.append({
             "card_id": card["card_id"],
             "title": card.get("title") or "",
@@ -11046,6 +11126,11 @@ async def resolve_teen_approval(card_id: str, payload: TeenApprovalIn, user=Depe
     if card_id.startswith(JOB_APPROVAL_PREFIX):
         return await _resolve_kid_job(database, card_id[len(JOB_APPROVAL_PREFIX):], payload, user)
     new_status = "approved" if payload.approve else "declined"
+    if not await _is_household_parent(database, user):
+        seen = await database["cards"].find_one(
+            {"card_id": card_id, "family_id": user["family_id"]}, {"_id": 0})
+        if not seen or not _card_visible_to(seen, user["user_id"]):
+            raise HTTPException(status_code=404, detail="Nothing to approve")
     # Claim the pending card atomically: the status flip IS the guard, so two
     # near-simultaneous taps can't both award the star (only the first matches).
     claim = await database["cards"].update_one(
@@ -11938,7 +12023,9 @@ async def kid_finish_chore(card_id: str, child=Depends(require_child)):
     already = claim.matched_count == 0
     await log_activity(database, {"family_id": child["family_id"], "user_id": None,
                                   "name": member.get("name") or ""},
-                       "task_done", card.get("title", ""))
+                       "task_done", card.get("title", ""),
+                       shared=card.get("shared") is not False, ref=card_id,
+                       visible_to=card.get("visible_to"))
     # Tell the parents a star is waiting on them. Without this the child ticks a
     # chore and it sits in a list nobody knows to open — which for a child is
     # indistinguishable from the tick not working.
@@ -11952,6 +12039,7 @@ async def kid_finish_chore(card_id: str, child=Depends(require_child)):
                 (f"“{title}” — approve their stars?" if title else "Approve their stars?"),
                 "teen_approval",
                 member_id=member.get("member_id"),
+                card=card,
             )
         except Exception as e:
             log.warning("kid approval alert failed: %s", e)
@@ -12101,6 +12189,10 @@ async def search_everything(q: str = Query(default=""), user=Depends(require_use
         ],
     }, {"_id": 0}).sort("created_at", -1)
     async for row in cursor:
+        # The query is the broad cut; a task handed to someone else is scoped
+        # to the parents and that person, which only this predicate knows.
+        if not _card_visible_to(row, user["user_id"]):
+            continue
         if matches(row.get("title"), row.get("description"), row.get("assignee")):
             hits.append(_search_hit(
                 (row.get("type") or "TASK").lower(),
@@ -12111,16 +12203,19 @@ async def search_everything(q: str = Query(default=""), user=Depends(require_use
                 row.get("status") or "",
             ))
 
-    # Documents — never widen what the vault itself would show.
-    async for row in database["vault"].find({"family_id": user["family_id"]}, {"_id": 0}).sort("created_at", -1):
-        if not _may_see_vault_doc(row, user):
-            continue
-        if matches(row.get("title"), row.get("category"), row.get("file_name")):
-            hits.append(_search_hit(
-                "document", row["doc_id"], row.get("title") or "",
-                row.get("category") or "", iso(row.get("created_at")) or "",
-                row.get("visibility") or "shared",
-            ))
+    # Documents — never widen what the vault itself would show. A helper
+    # cannot open the vault at all (require_full_member), so its titles are
+    # not theirs to find here either.
+    if not user.get("is_helper"):
+        async for row in database["vault"].find({"family_id": user["family_id"]}, {"_id": 0}).sort("created_at", -1):
+            if not _may_see_vault_doc(row, user):
+                continue
+            if matches(row.get("title"), row.get("category"), row.get("file_name")):
+                hits.append(_search_hit(
+                    "document", row["doc_id"], row.get("title") or "",
+                    row.get("category") or "", iso(row.get("created_at")) or "",
+                    row.get("visibility") or "shared",
+                ))
 
     async for row in database["shopping_list"].find({"family_id": user["family_id"]}, {"_id": 0}):
         if matches(row.get("name"), row.get("category")):
@@ -13616,7 +13711,8 @@ async def create_card(payload: CardIn, user=Depends(require_user)):
     # Log it either way — creating a private item is still YOUR history, kept
     # for your own feed and marked private so a co-parent's feed never sees it.
     await log_activity(database, user, "task_created", doc.get("title", ""),
-                       shared=bool(doc.get("shared")), ref=doc["card_id"])
+                       shared=bool(doc.get("shared")), ref=doc["card_id"],
+                       visible_to=doc.get("visible_to"))
 
     # Only ping the co-parent when the item is actually shared — private items
     # are silent by design.
@@ -13636,7 +13732,8 @@ async def create_card(payload: CardIn, user=Depends(require_user)):
             log.warning("new card alert failed: %s", e)
 
     if doc.get("assignee") and doc.get("shared"):
-        await log_activity(database, user, "task_assigned", doc["title"], target=doc["assignee"])
+        await log_activity(database, user, "task_assigned", doc["title"], target=doc["assignee"],
+                           ref=doc["card_id"], visible_to=doc.get("visible_to"))
         await notify_assignment(database, user, doc, doc["assignee"])
 
     return public_card(doc)
@@ -13842,6 +13939,20 @@ async def update_card(card_id: str, payload: CardPatchIn, user=Depends(require_u
     else:
         await database["cards"].update_one({"card_id": card_id}, {"$set": changes})
     updated = await database["cards"].find_one({"card_id": card_id}, {"_id": 0})
+    if "visible_to" in changes:
+        # The feed lines about this card follow who may now see it. A card
+        # made private takes its lines with it: only their own actor sees a
+        # private line, which is the creator. Unscoped, they would be the
+        # whole household's again (review of PR 828).
+        vis = changes["visible_to"]
+        if not (updated or {}).get("shared"):
+            update = {"$set": {"shared": False}}
+        elif vis is not None:
+            update = {"$set": {"visible_to": vis}}
+        else:
+            update = {"$unset": {"visible_to": ""}}
+        await database["activity"].update_many(
+            {"family_id": card["family_id"], "ref": card_id}, update)
 
     if changes.get("status") == "DONE" and card["status"] != "DONE":
         # A private card's title must never surface in a co-parent's feed — a
@@ -13852,7 +13963,8 @@ async def update_card(card_id: str, payload: CardPatchIn, user=Depends(require_u
         # links the line to the card, so deleting the card clears the line.
         merged = {**card, **changes}
         await log_activity(database, user, "task_done", card.get("title", ""),
-                           shared=bool(merged.get("shared")), ref=card_id)
+                           shared=bool(merged.get("shared")), ref=card_id,
+                           visible_to=merged.get("visible_to"))
         # And SAY so to the other parent. The log line above is only found by
         # opening the app; a shared job getting done is news to the person
         # who was waiting on it.
@@ -13870,7 +13982,8 @@ async def update_card(card_id: str, payload: CardPatchIn, user=Depends(require_u
         # notification would only leak the title with no way to act on it.)
         if merged.get("shared"):
             await log_activity(database, user, "task_assigned",
-                               merged.get("title", ""), target=new_assignee)
+                               merged.get("title", ""), target=new_assignee,
+                               ref=card_id, visible_to=merged.get("visible_to"))
             await notify_assignment(database, user, merged, new_assignee)
 
     # When a recurring card is completed, spawn its next occurrence.
