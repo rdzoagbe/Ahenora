@@ -58,9 +58,12 @@ export function InviteJoinPrompt() {
     // look again, not keep the previous account's answer.
     const key = userId ? `${userId}:${confirmed}` : null;
     if (!key) {
-      // Signed out: the next account to sign in looks afresh. The card itself
-      // is hidden at render (tokenOwner), never shown to another account.
+      // Signed out: the card goes, and the next sign-in (even the same
+      // account) looks afresh, so a joined or withdrawn invite never comes
+      // back with no timer left to close it.
       if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; }
+      setToken(null); setTokenOwner(null);
+      setGone(false); setError(null); setJoined(false); setBusy(false);
       checkedAs.current = null;
       return;
     }

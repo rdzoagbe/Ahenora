@@ -28,7 +28,10 @@ describe('signing out leaves no invitation behind', () => {
 
   it('drops the join card the moment nobody is signed in', () => {
     const src = read('src/components/InviteJoinPrompt.tsx');
-    expect(src).toMatch(/if \(!key\) \{[\s\S]{0,400}checkedAs\.current = null;/);
+    expect(src).toMatch(/if \(!key\) \{[\s\S]{0,600}checkedAs\.current = null;/);
+    // Even the same account signing back in must not find a joined or
+    // withdrawn card still up, with no timer left to close it.
+    expect(src).toMatch(/if \(!key\) \{[\s\S]{0,600}setToken\(null\); setTokenOwner\(null\);/);
     // The card belongs to the account it was found for, and only that one.
     expect(src.match(/setTokenOwner\(userId\); showInvite\(/g)?.length).toBe(2);
     expect(src).toMatch(/if \(!token \|\| !userId \|\| tokenOwner !== userId\) return null;/);
