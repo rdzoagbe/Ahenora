@@ -21,7 +21,8 @@ describe('the approvals on Home', () => {
   });
 
   it('offers the Family tab’s star choices in one tap, with no pop-up', () => {
-    expect(card).toContain('export const STAR_CHOICES = [1, 3, 5] as const;');
+    expect(read('src', 'starChoices.ts')).toContain('export const STAR_CHOICES = [1, 3, 5] as const;');
+    expect(card).toContain('const { choices, main } = starChoicesFor(r.stars);');
     expect(card).toContain('onPress={() => onApprove(r.card_id, n)}');
     expect(card).not.toMatch(/Alert\./);
     expect(feed).toContain('onApprove={(id, n) => resolveApproval(id, true, n)}');

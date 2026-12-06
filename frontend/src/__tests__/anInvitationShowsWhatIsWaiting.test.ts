@@ -93,7 +93,7 @@ describe('After joining, the same card reads as theirs', () => {
 
   it('leaves the confirmation on screen long enough to read', () => {
     const prompt = read(PROMPT);
-    const delay = prompt.match(/setTimeout\(\(\) => setToken\(null\), (\d+)\)/);
+    const delay = prompt.match(/setTimeout\(\(\) => \{[^}]*setToken\(null\); \}, (\d+)\)/);
     expect(delay).not.toBeNull();
     expect(Number(delay![1])).toBeGreaterThanOrEqual(3000);
   });
