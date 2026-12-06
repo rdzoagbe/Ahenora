@@ -7015,7 +7015,8 @@ async def delete_account(payload: DeleteAccountIn, user=Depends(require_user)):
     if family_id:
         async for other in database["users"].find(
                 {"family_id": family_id, "user_id": {"$ne": fresh["user_id"]}}, {"_id": 0}):
-            if other.get("is_teen") or other.get("is_helper"):
+            if (other.get("is_teen") or other.get("is_helper")
+                    or str(other.get("role") or "").strip().lower() in ("teen", "child")):
                 left_behind.append(other)
             elif other_account is None:
                 other_account = other
@@ -15949,6 +15950,30 @@ async def revenuecat_webhook(payload: dict, authorization: Optional[str] = Heade
     event_type = event.get("type", "")
     app_user_id = event.get("app_user_id") or ""
 
+    if event_type == "TRANSFER":
+        # The store subscription moved to another login (a restore on a phone
+        # signed in elsewhere). The event names the ids, not app_user_id, so
+        # it used to land as "unknown" and the household kept asking the store
+        # about the old owner. Follow it to whichever new owner is ours.
+        gone_from = set(event.get("transferred_from") or [])
+        for uid in event.get("transferred_to") or []:
+            new_owner = await database["users"].find_one({"user_id": uid}, {"_id": 0})
+            if not new_owner or not new_owner.get("family_id"):
+                continue
+            fam = await database["families"].find_one(
+                {"family_id": new_owner["family_id"]}, {"_id": 0}) or {}
+            if not fam.get("rc_app_user_id") or fam.get("rc_app_user_id") in gone_from:
+                await database["families"].update_one(
+                    {"family_id": new_owner["family_id"]},
+                    {"$set": {"rc_app_user_id": uid, "rc_last_event": event_type,
+                              "rc_event_at": utcnow(), "updated_at": utcnow()}})
+            await record_billing_event(
+                database, source="revenuecat", event_type=event_type, matched=True,
+                family_id=new_owner["family_id"], app_user_id=uid,
+                product_id=event.get("product_id"), detail="subscription transferred here",
+                environment=event.get("environment"), store=event.get("store"))
+            return {"ok": True, "matched": True}
+
     user = await database["users"].find_one({"user_id": app_user_id}, {"_id": 0})
     if not user:
         # Unknown user (e.g. sandbox/anonymous id) — acknowledge so RC stops
@@ -15967,14 +15992,20 @@ async def revenuecat_webhook(payload: dict, authorization: Optional[str] = Heade
 
     family = await database["families"].find_one({"family_id": user["family_id"]}, {"_id": 0}) or {}
     payer = family.get("rc_app_user_id")
-    buys = event_type in RC_PREMIUM_EVENTS
-    if not buys and payer and payer != app_user_id:
+    # A new purchase is always this household's: the app sells only into the
+    # household the buyer is in, while a subscription that predates joining
+    # arrives here as renewals, plan changes and finally its expiry.
+    new_purchase = event_type in ("INITIAL_PURCHASE", "NON_RENEWING_PURCHASE")
+    if (payer and payer != app_user_id and not new_purchase
+            and await _rc_payer_still_paying(database, family)):
         # Not the household's subscription (review of 2026-12-06). A co-parent
         # who once paid on their own store account, before joining, sends that
-        # old subscription's EXPIRATION here; applied, it put the household on
-        # Free while the real payer's subscription was live, and made the
-        # co-parent the "payer" the store is then asked about. Recorded, not
-        # applied.
+        # old subscription's renewals and finally its EXPIRATION here; applied,
+        # they took over as "payer" and then put the household on Free while
+        # the real payer's subscription was live. While the recorded payer is
+        # still in the household with a subscription that has not run out,
+        # another member's subscription is recorded, not applied. Once it has
+        # run out, or they left, events apply as they always did.
         await record_billing_event(
             database, source="revenuecat", event_type=event_type, matched=True,
             family_id=user["family_id"], app_user_id=app_user_id,
@@ -15996,7 +16027,8 @@ async def revenuecat_webhook(payload: dict, authorization: Optional[str] = Heade
         # anyone else answers "nothing", which is not the same as "lapsed".
         # Set by a purchase only: a cancellation or an expiry says nothing
         # about who pays now.
-        **({"rc_app_user_id": app_user_id} if buys or not payer else {}),
+        **({"rc_app_user_id": app_user_id}
+           if event_type in RC_PREMIUM_EVENTS or not payer else {}),
     }
     store = str(event.get("store") or "").strip().upper()
     if store in RC_STORES:
@@ -16042,6 +16074,22 @@ async def revenuecat_webhook(payload: dict, authorization: Optional[str] = Heade
         store=event.get("store"),
     )
     return {"ok": True, "matched": True}
+
+
+async def _rc_payer_still_paying(database, family: dict) -> bool:
+    """Whether the household's recorded store payer is still in it, with a
+    subscription period that has not ended. Either failing, nobody else's
+    subscription is shadowed: a payer who left or deleted their account, or
+    whose subscription ran out, must not freeze the household's plan."""
+    payer = family.get("rc_app_user_id")
+    if not payer:
+        return False
+    account = await database["users"].find_one(
+        {"user_id": payer, "family_id": family.get("family_id")}, {"_id": 0, "user_id": 1})
+    if not account:
+        return False
+    ends = ensure_aware_utc(family.get("rc_expires_at"))
+    return bool(ends and ends > utcnow())
 
 
 def rc_product_change(event: dict, old_plan: str, old_cycle: str, period_end) -> dict:
@@ -16945,10 +16993,14 @@ def stripe_changes_for_family(event: dict, family: dict, changes: dict) -> dict:
         # second checkout was allowed, starting another charge on the same
         # card. A completed checkout means its subscription is live; Stripe's
         # own status updates refine it from here.
-        stored = (family or {}).get("stripe_subscription_status")
-        if (not stored or stored in CARD_SUBSCRIPTION_OVER
-                or (current and current != obj.get("subscription"))):
+        # Only for a subscription the household did not already hold: a
+        # redelivered checkout for one since cancelled must not revive it.
+        if not current or current != obj.get("subscription"):
             changes["stripe_subscription_status"] = "active"
+        elif (family or {}).get("stripe_subscription_status") in CARD_SUBSCRIPTION_OVER:
+            # Nor give back the plan it paid for: that subscription is over.
+            for key in ("plan", "billing_cycle"):
+                changes.pop(key, None)
     plan = changes.get("plan")
     if plan == "village":
         changes["pending_plan"] = None

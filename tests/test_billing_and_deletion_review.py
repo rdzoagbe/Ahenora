@@ -120,6 +120,29 @@ class TheStoreSubscription(Base):
         self.rc("EXPIRATION", "dad", expiration_at_ms=self.now - 1000)
         self.assertEqual(self.family()["plan"], "village")
 
+    def test_a_co_parents_old_subscription_renewing_does_not_take_over(self):
+        self.buy("mum")
+        paid = self.family()["plan"]
+        self.rc("RENEWAL", "dad", purchased_at_ms=self.now, expiration_at_ms=self.now + 86400000)
+        self.assertEqual(self.family()["rc_app_user_id"], "mum")
+        self.rc("EXPIRATION", "dad", expiration_at_ms=self.now - 1000)
+        self.assertEqual(self.family()["plan"], paid)
+
+    def test_once_the_payer_has_left_another_members_events_apply(self):
+        self.buy("mum")
+        run(self.db["users"].delete_one({"user_id": "mum"}))
+        self.rc("EXPIRATION", "dad", expiration_at_ms=self.now - 1000)
+        self.assertEqual(self.family()["plan"], "village")
+
+    def test_a_transfer_follows_the_subscription(self):
+        self.buy("mum")
+        run(server.revenuecat_webhook({"event": {
+            "type": "TRANSFER", "transferred_from": ["mum"], "transferred_to": ["dad"],
+            "store": "APP_STORE", "environment": "PRODUCTION"}}, authorization="Bearer s3cret"))
+        self.assertEqual(self.family()["rc_app_user_id"], "dad")
+        self.rc("EXPIRATION", "dad", expiration_at_ms=self.now - 1000)
+        self.assertEqual(self.family()["plan"], "village")
+
 
 class Req:
     def __init__(self, event):
@@ -170,6 +193,16 @@ class ComingBackByCard(Base):
         self.hook(self.sub("sub_1", "trialing"))
         self.hook(self.done("sub_1"))   # Stripe redelivers events
         self.assertEqual(self.family()["stripe_subscription_status"], "trialing")
+
+    def test_a_redelivered_checkout_does_not_revive_a_cancelled_subscription(self):
+        run(self.db["families"].insert_one({"family_id": "fam1", "plan": "village"}))
+        self.hook(self.done("sub_1"))
+        self.hook({"type": "customer.subscription.deleted",
+                   "data": {"object": {"id": "sub_1", "customer": "cus_1"}}})
+        self.hook(self.done("sub_1"))
+        self.assertEqual(self.family()["stripe_subscription_status"], "canceled")
+        self.assertFalse(server.card_subscription_exists(self.family()))
+        self.assertEqual(self.family()["plan"], "village")
 
 
 class TheOnlyParentLeaves(Base):
