@@ -84,6 +84,12 @@ function lastSeenLabel(iso: string | null): string {
 // reports above it arrive. Long enough for a slow connection, short enough
 // that the page is never moved under somebody who has started reading.
 const FOLLOW_MS = 8000;
+// The quiet spell above is counted from the LAST time the page grew, not from
+// the first: on a slow device a report can still land after 8 s, and a window
+// counted from the start let go just before it pushed Billing off the screen
+// (browser checks of 2026-12-06, ending 700-1000 px down). Capped, so a page
+// that never settles is not chased for ever.
+const FOLLOW_MAX_MS = 30000;
 
 const AT_RISK_EVENTS = new Set(['BILLING_ISSUE', 'CANCELLATION']);
 
@@ -190,6 +196,11 @@ export default function MetricsScreen() {
     params?.billing ? 'billing' : params?.support ? 'support' : null;
   const following = useRef(true);
   const followStop = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const followStart = useRef<number | null>(null);
+  // Each measurement is numbered: two can be in flight while the page grows,
+  // and the older one finishing last would scroll back to where the section
+  // used to be.
+  const followSeq = useRef(0);
   const topRef = useRef<View>(null);
   const billingRef = useRef<View>(null);
   const supportRef = useRef<View>(null);
@@ -203,17 +214,24 @@ export default function MetricsScreen() {
     const section = jumpTo === 'billing' ? billingRef.current : supportRef.current;
     const top = topRef.current;
     if (!section || !top) return;
-    if (!followStop.current) followStop.current = setTimeout(stopFollowing, FOLLOW_MS);
+    const now = Date.now();
+    if (followStart.current === null) followStart.current = now;
+    if (now - followStart.current > FOLLOW_MAX_MS) { stopFollowing(); return; }
+    if (followStop.current) clearTimeout(followStop.current);
+    followStop.current = setTimeout(stopFollowing, FOLLOW_MS);
+    const seq = ++followSeq.current;
     top.measureInWindow((_x, topY) => {
       section.measureInWindow((_sx, sectionY) => {
-        if (!following.current) return;
+        if (!following.current || seq !== followSeq.current) return;
         const y = Math.max(0, sectionY - topY);
         // Never animated, and a frame later. On Android an animated scroll
         // keeps running underneath a later correction and drags the page
         // back to the old place; and a scroll sent in the same batch as the
         // layout that grew the page is cut short at the old height.
         requestAnimationFrame(() => {
-          if (following.current) scrollRef.current?.scrollTo({ y, animated: false });
+          if (following.current && seq === followSeq.current) {
+            scrollRef.current?.scrollTo({ y, animated: false });
+          }
         });
       });
     });
