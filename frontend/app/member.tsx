@@ -498,7 +498,7 @@ export default function MemberProfile() {
     // question nobody can answer correctly.
     Alert.alert(t('rec_med_remove_q', { name: m.name }), t('rec_health_erase_body'), [
       { text: t('cancel'), style: 'cancel' },
-      { text: t('remove'), style: 'destructive', onPress: () => { go(); } },
+      { text: t('set_remove'), style: 'destructive', onPress: () => { go(); } },
     ]);
   }, [id, t, offerHealthUndo]);
 

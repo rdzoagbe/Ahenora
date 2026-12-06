@@ -16,6 +16,7 @@ import { PersonAvatar } from '../src/components/PersonAvatar';
 import { Bump, PopIn, successTap } from '../src/components/Motion';
 import { personTone } from '../src/homeFamily';
 import { savingFor } from '../src/kidPage';
+import { shouldLeaveKidMode } from '../src/kidLoad';
 import { SECTION_ART } from '../src/sectionArt';
 
 /**
@@ -53,6 +54,9 @@ export default function KidScreen() {
   const styles = createStyles(ui);
 
   const [home, setHome] = useState<KidHome | null>(null);
+  // The first load failed for a reason other than a lost session: say so
+  // and offer to try again, instead of spinning for ever.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   // A tap that did not save says so: a child who sees a chore vanish and
   // come straight back, with no word why, taps it again and again.
@@ -84,16 +88,30 @@ export default function KidScreen() {
   const load = useCallback(async () => {
     try {
       setHome(await api.kidHome());
+      setLoadFailed(false);
       // Best-effort: a note is a nice-to-have and must never stop the jobs and
       // stars from loading.
       api.kidNotes()
         .then((r) => setNotes(r.messages.map((m) => ({ text: m.text, sender_name: m.sender_name }))))
         .catch(() => setNotes([]));
-    } catch (e) {
+    } catch (e: any) {
       logger.warn('kid home failed', e);
-      // The session expired or was revoked — a device left in kid mode
-      // overnight lands back at the picker rather than on a broken screen.
-      if (await kidMode.leave()) { backToParent(); router.replace('/(tabs)/feed'); }
+      // Only a session the server no longer knows (401: expired or revoked)
+      // ends kid mode — a device left in kid mode overnight lands back at the
+      // picker. Anything else (no signal, airplane mode, a server hiccup) must
+      // NOT hand the phone back to the parent's account without the PIN: the
+      // child stays here and can try again.
+      if (shouldLeaveKidMode(e)) {
+        // Leave even when there was nothing left to hand back: on a cold start
+        // the screen loads twice, the first 401 already returned the device,
+        // and the second used to stop here on an endless spinner. Without a
+        // parent session the app's own sign-out takes over from the feed.
+        await kidMode.leave();
+        backToParent();
+        router.replace('/(tabs)/feed');
+        return;
+      }
+      setLoadFailed(true);
     }
   }, [router]);
 
@@ -192,7 +210,15 @@ export default function KidScreen() {
   if (!home) {
     return (
       <View style={styles.loading}>
-        <ActivityIndicator color={ui.orange} size="large" />
+        {loadFailed ? (
+          <View style={{ alignItems: 'center', gap: 14, paddingHorizontal: 24 }} testID="kid-load-failed">
+            <Text style={{ fontFamily: 'Figtree_800ExtraBold', fontSize: 17, color: ui.text, textAlign: 'center' }}>{t('kid_couldnt_load')}</Text>
+            <PressScale testID="kid-load-retry" accessibilityRole="button" onPress={() => { setLoadFailed(false); load(); }}
+              style={{ backgroundColor: ui.orange, borderRadius: 22, paddingHorizontal: 24, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ fontFamily: 'Figtree_800ExtraBold', fontSize: 15, color: '#FFFFFF' }}>{t('retry')}</Text>
+            </PressScale>
+          </View>
+        ) : <ActivityIndicator color={ui.orange} size="large" />}
       </View>
     );
   }
@@ -245,6 +271,17 @@ export default function KidScreen() {
           <View style={styles.body}>
             {saveNote ? (
               <Text testID="kid-save-note" style={[styles.noteText, { color: ui.danger, textAlign: 'center' }]}>{saveNote}</Text>
+            ) : null}
+            {/* A reload that fails after a tap (no signal) left the list stale
+                with nothing to tap: offer the same retry as the first load. */}
+            {loadFailed ? (
+              <View style={{ alignItems: 'center', gap: 8 }} testID="kid-reload-failed">
+                <Text style={[styles.noteText, { color: ui.danger, textAlign: 'center' }]}>{t('kid_couldnt_load')}</Text>
+                <PressScale testID="kid-reload-retry" accessibilityRole="button" onPress={() => { setLoadFailed(false); load(); }}
+                  style={{ backgroundColor: ui.orange, borderRadius: 22, paddingHorizontal: 24, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+                  <Text style={{ fontFamily: 'Figtree_800ExtraBold', fontSize: 15, color: '#FFFFFF' }}>{t('retry')}</Text>
+                </PressScale>
+              </View>
             ) : null}
 
             {notes.length > 0 ? (

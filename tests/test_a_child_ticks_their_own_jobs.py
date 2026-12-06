@@ -102,6 +102,14 @@ class AChildTicksTheirOwnJobs(unittest.TestCase):
         self.assertTrue(job["waiting"])
         self.assertFalse(job["done"])
 
+    def test_the_waiting_job_says_what_it_is_worth(self):
+        # A chore set at 4 stars could only be approved for 1, 3 or 5 (review
+        # of 2026-12-06): the queue now carries the job's value so the parent
+        # is offered it.
+        self.go(self.db["chores"].update_one({"chore_id": "c_bed"}, {"$set": {"star_reward": 4}}))
+        self.go(server.kid_finish_job("c_bed", child=self.child()))
+        self.assertEqual(self.approvals()[0]["stars"], 4)
+
     def test_a_double_tap_queues_it_once(self):
         ama = self.child()
         self.go(server.kid_finish_job("c_bed", child=ama))
@@ -164,3 +172,20 @@ class AChildTicksTheirOwnJobs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAVE, "backend deps not installed")
+class TestAChoreCannotPromiseMoreThanAnApprovalPays(unittest.IsolatedAsyncioTestCase):
+    """An approval pays at most 20 stars, so a chore set at 25 showed "+25" to
+    the child and could never be paid it. The server caps it on creation."""
+
+    async def test_a_chore_is_capped_at_twenty_stars(self):
+        db = FakeDatabase()
+        parent = {"user_id": "u1", "family_id": "f1", "role": "Parent"}
+        out = await server.create_chore(
+            server.ChoreIn(title="Wash the car", frequency="weekly",
+                           assigned_members=["m1"], rotate=False, star_reward=25),
+            user=parent, database=db)
+        self.assertEqual(out["star_reward"], 20)
+        stored = await db["chores"].find_one({"chore_id": out["chore_id"]})
+        self.assertEqual(stored["star_reward"], 20)
