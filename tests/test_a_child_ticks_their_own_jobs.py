@@ -102,6 +102,14 @@ class AChildTicksTheirOwnJobs(unittest.TestCase):
         self.assertTrue(job["waiting"])
         self.assertFalse(job["done"])
 
+    def test_the_waiting_job_says_what_it_is_worth(self):
+        # A chore set at 4 stars could only be approved for 1, 3 or 5 (review
+        # of 2026-12-06): the queue now carries the job's value so the parent
+        # is offered it.
+        self.go(self.db["chores"].update_one({"chore_id": "c_bed"}, {"$set": {"star_reward": 4}}))
+        self.go(server.kid_finish_job("c_bed", child=self.child()))
+        self.assertEqual(self.approvals()[0]["stars"], 4)
+
     def test_a_double_tap_queues_it_once(self):
         ama = self.child()
         self.go(server.kid_finish_job("c_bed", child=ama))

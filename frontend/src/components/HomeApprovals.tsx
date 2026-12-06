@@ -5,6 +5,7 @@ import { Star, X } from 'lucide-react-native';
 import { PressScale } from './PressScale';
 import { useUI, UIColors } from './Kit';
 import { useStore } from '../store';
+import { starChoicesFor } from '../starChoices';
 
 /**
  * What the children finished and is waiting for a grown-up, on Home.
@@ -17,11 +18,9 @@ import { useStore } from '../store';
  * the same choices as the Family tab, without a pop-up. Dismiss says it was
  * not done; it pays nothing.
  */
-export type ApprovalRow = { card_id: string; title: string; who?: string; teen_name?: string };
+export type ApprovalRow = { card_id: string; title: string; who?: string; teen_name?: string; stars?: number };
 
 export const HOME_APPROVALS_SHOWN = 3;
-export const STAR_CHOICES = [1, 3, 5] as const;
-
 export function HomeApprovals({
   rows,
   busyId,
@@ -48,6 +47,7 @@ export function HomeApprovals({
       {shown.map((r) => {
         const busy = busyId === r.card_id;
         const who = (r.who || r.teen_name || '').trim();
+        const { choices, main } = starChoicesFor(r.stars);
         return (
           <View key={r.card_id} style={styles.row} testID={`home-approval-${r.card_id}`}>
             <View style={styles.rowTop}>
@@ -67,7 +67,7 @@ export function HomeApprovals({
               </PressScale>
             </View>
             <View style={styles.chips}>
-              {STAR_CHOICES.map((n) => (
+              {choices.map((n) => (
                 <PressScale
                   key={n}
                   testID={`home-approval-${n}-${r.card_id}`}
@@ -75,10 +75,10 @@ export function HomeApprovals({
                   accessibilityLabel={`${t('home_approve_n', { n })}, ${r.title}`}
                   disabled={busy}
                   onPress={() => onApprove(r.card_id, n)}
-                  style={[styles.chip, n === 3 && styles.chipMain, busy && styles.busy]}
+                  style={[styles.chip, n === main && styles.chipMain, busy && styles.busy]}
                 >
-                  <Text style={[styles.chipText, n === 3 && styles.chipTextMain]}>+{n}</Text>
-                  <Star color={n === 3 ? '#FFFFFF' : ui.goldText} fill={n === 3 ? '#FFFFFF' : ui.goldText} size={14} strokeWidth={1.6} />
+                  <Text style={[styles.chipText, n === main && styles.chipTextMain]}>+{n}</Text>
+                  <Star color={n === main ? '#FFFFFF' : ui.goldText} fill={n === main ? '#FFFFFF' : ui.goldText} size={14} strokeWidth={1.6} />
                 </PressScale>
               ))}
             </View>

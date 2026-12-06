@@ -10809,6 +10809,9 @@ async def teen_approvals(user=Depends(require_user)):
             "title": chore.get("title") or "",
             "teen_name": chore.get("kid_claim_name") or "",
             "who": chore.get("kid_claim_name") or "",
+            # What the job is worth, so the approval offers that value: a chore
+            # set at 4 stars could only be approved for 1, 3 or 5.
+            "stars": int(chore.get("star_reward", 3) or 0),
             "completed_at": iso(chore.get("kid_claim_at")),
         })
     rows.sort(key=lambda r: (r["completed_at"] is None, r["completed_at"] or ""), reverse=True)
