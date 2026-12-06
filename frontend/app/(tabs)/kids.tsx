@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { dialogStarChoices } from '../../src/starChoices';
+import { cleanMoney, moneyValue } from '../../src/moneyInput';
 import { starReasonText } from '../../src/starReason';
 import {
   View,
@@ -252,7 +254,7 @@ export default function Kids() {
   // Teen-finished tasks waiting for a parent to award the star.
   // Teens AND young children in kid mode: both finish a task and wait for a
   // parent to say what it was worth. One queue, one screen, one rule.
-  const [teenApprovals, setTeenApprovals] = useState<{ card_id: string; title: string; teen_name: string; who?: string }[]>([]);
+  const [teenApprovals, setTeenApprovals] = useState<{ card_id: string; title: string; teen_name: string; who?: string; stars?: number }[]>([]);
   const [approvingId, setApprovingId] = useState<string | null>(null);
 
 
@@ -914,12 +916,13 @@ export default function Kids() {
   // A flat 1 star for every approved teen task felt stingy next to managed kids
   // (who earn 5 for an assigned task). Let the parent pick the reward so a
   // bigger job can be recognized.
-  const approveWithStars = (cardId: string) => {
+  // A job worth something other than 1, 3 or 5 offers its own value too.
+  const approveWithStars = (cardId: string, worth?: number) => {
     Alert.alert(t('teen_approve_title'), t('teen_approve_msg'), [
       { text: t('cancel'), style: 'cancel' },
-      { text: '1 ⭐', onPress: () => resolveApproval(cardId, true, 1) },
-      { text: '3 ⭐', onPress: () => resolveApproval(cardId, true, 3) },
-      { text: '5 ⭐', onPress: () => resolveApproval(cardId, true, 5) },
+      // Android keeps only 3 buttons: Cancel plus two choices.
+      ...dialogStarChoices(worth, Platform.OS === 'android' ? 2 : 9).map((n) => (
+        { text: `${n} ⭐`, onPress: () => resolveApproval(cardId, true, n) })),
     ]);
   };
 
@@ -1291,7 +1294,7 @@ export default function Kids() {
 
   const saveAllowance = async () => {
     if (!activeChild) return;
-    const amount = parseInt(alwAmount || '', 10);
+    const amount = moneyValue(alwAmount);
     if (Number.isNaN(amount) || amount < 0) { showToast(t('kids_valid_amount'), 'error'); return; }
     setSaving(true);
     try {
@@ -1618,7 +1621,8 @@ export default function Kids() {
   const createChore = useCallback(async () => {
     const title = choreTitle.trim();
     if (!title) { showToast(t('kids_chore_title_required'), 'error'); return; }
-    const stars = Math.max(0, parseInt(choreStars || '0', 10) || 0);
+    // 20 is the most a grown-up can award for one job, so a chore cannot promise more.
+    const stars = Math.min(20, Math.max(0, parseInt(choreStars || '0', 10) || 0));
     if (choreMembers.length === 0) { showToast(t('kids_chore_who_required'), 'error'); return; }
     setSaving(true);
     try {
@@ -1981,7 +1985,7 @@ export default function Kids() {
                       </PressScale>
                       <PressScale
                         testID={`teen-approve-${a.card_id}`}
-                        onPress={() => approveWithStars(a.card_id)}
+                        onPress={() => approveWithStars(a.card_id, a.stars)}
                         disabled={approvingId === a.card_id}
                         style={styles.approvalApprove}
                       >
@@ -3444,7 +3448,7 @@ export default function Kids() {
         </View>
         <Text style={styles.sheetHelp}>{t('kids_for')} {activeChild?.name || t('kids_selected_child')}</Text>
         <Text style={styles.label}>{t('kids_amount')}</Text>
-        <TextInput testID="allowance-amount" returnKeyType="done" onSubmitEditing={() => saveAllowance()} value={alwAmount} onChangeText={(v) => setAlwAmount(cleanNumber(v))} keyboardType="number-pad" placeholder="5" placeholderTextColor={ui.muted} style={styles.input} />
+        <TextInput testID="allowance-amount" returnKeyType="done" onSubmitEditing={() => saveAllowance()} value={alwAmount} onChangeText={(v) => setAlwAmount(cleanMoney(v))} keyboardType="decimal-pad" placeholder="5" placeholderTextColor={ui.muted} style={styles.input} />
         <Text style={styles.label}>{t('kids_frequency')}</Text>
         <View style={styles.freqRow}>
           {['weekly', 'biweekly', 'monthly'].map((f) => (

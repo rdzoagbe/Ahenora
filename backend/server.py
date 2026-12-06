@@ -10809,6 +10809,9 @@ async def teen_approvals(user=Depends(require_user)):
             "title": chore.get("title") or "",
             "teen_name": chore.get("kid_claim_name") or "",
             "who": chore.get("kid_claim_name") or "",
+            # What the job is worth, so the approval offers that value: a chore
+            # set at 4 stars could only be approved for 1, 3 or 5.
+            "stars": int(chore.get("star_reward", 3) or 0),
             "completed_at": iso(chore.get("kid_claim_at")),
         })
     rows.sort(key=lambda r: (r["completed_at"] is None, r["completed_at"] or ""), reverse=True)
@@ -22328,7 +22331,9 @@ async def create_chore(body: ChoreIn, user: dict = Depends(require_user), databa
         "assigned_members": body.assigned_members,
         "current_assignee": body.assigned_members[0] if body.assigned_members else None,
         "rotate": body.rotate,
-        "star_reward": max(0, int(body.star_reward or 0)),
+        # 20 is the most an approval can pay (resolve clamps to it), so a chore
+        # never promises a child more than the grown-up can award.
+        "star_reward": max(0, min(20, int(body.star_reward or 0))),
         "last_rotated": utcnow(),
         "created_at": utcnow(),
     }
