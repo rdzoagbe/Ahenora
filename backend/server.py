@@ -3012,6 +3012,24 @@ async def _member_for_user(database: Any, family_id: str, user: dict) -> dict:
     return row or {}
 
 
+async def _is_earliest_adult(database: Any, family_id: str, user_id: str) -> bool:
+    """Is this the household's first adult account (not a teen, not a helper)?
+
+    Used only to recognise a founder whose member row predates user_id
+    linkage. Everyone invited later is, by definition, not the earliest.
+    """
+    earliest = None
+    async for row in database["users"].find(
+            {"family_id": family_id}, {"_id": 0, "user_id": 1, "created_at": 1,
+                                        "is_teen": 1, "is_helper": 1}):
+        if row.get("is_teen") or row.get("is_helper"):
+            continue
+        key = (_coerce_dt(row.get("created_at")) or _OLDEST_DT, row.get("user_id") or "")
+        if earliest is None or key < earliest[0]:
+            earliest = (key, row.get("user_id"))
+    return bool(earliest) and earliest[1] == user_id
+
+
 async def _count_parents(database: Any, family_id: str) -> int:
     return await database["family_members"].count_documents(
         {"family_id": family_id,
@@ -3083,6 +3101,17 @@ async def join_household(database: Any, user: dict, target_family_id: str,
             log.error("could not undo a failed household join for %s: %s",
                       user.get("user_id"), exc)
         raise
+    # Somebody joining a household that already exists is not setting one up:
+    # the first-run setup (children, sample jobs, the week's shopping) belongs
+    # to whoever made it, and a co-parent walked through it would seed a
+    # second set of everything into a shared household (full review,
+    # 2026-12-06; Roland: "Skip setup for joiners").
+    if user.get("onboarding_completed") is False:
+        await database["users"].update_one(
+            {"user_id": user["user_id"]},
+            {"$set": {"onboarding_completed": True, "onboarding_completed_at": utcnow(),
+                      "onboarding_skipped_as_joiner": True}})
+        user["onboarding_completed"] = True
 
 
 async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str,
@@ -3139,14 +3168,15 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
             await _turns_without_member(database, family_id, old,
                                         replacement=replacement_member_id)
 
+    # An account with no email must never match a row by its empty email:
+    # two such sign-ins then shared one member row, and the second, with no
+    # row of its own, read as the household's owner (security re-check,
+    # 2026-12-06).
+    match_any: List[dict] = [{"user_id": user["user_id"]}]
+    if (user.get("email") or "").strip():
+        match_any.append({"email": user["email"]})
     existing = await database["family_members"].find_one(
-        {
-            "family_id": family_id,
-            "$or": [
-                {"user_id": user["user_id"]},
-                {"email": user.get("email", "")},
-            ],
-        },
+        {"family_id": family_id, "$or": match_any},
         {"_id": 0},
     )
     if existing:
@@ -6712,7 +6742,39 @@ async def claim_account_for_provider(database, existing: dict, provider_fields: 
         log.info("unconfirmed password account claimed by provider sign-in: %s", existing["user_id"])
     claimed = {k: v for k, v in existing.items() if k not in unsets}
     claimed.update(sets)
+    if squatted:
+        claimed = await _out_of_squatters_household(database, claimed)
     return claimed
+
+
+async def _out_of_squatters_household(database, user: dict) -> dict:
+    """A claimed account that shares a household with other people leaves it.
+
+    Whoever squatted the address could have used it to join their own
+    household, so the real owner's first Google or Apple sign-in landed among
+    strangers who could read everything they then added (full review,
+    2026-12-06). The owner never chose that household: they start in a fresh
+    one of their own, and their row in the old one goes. An account alone in
+    its household keeps it: nobody else can see into it.
+    """
+    old_family_id = user.get("family_id")
+    if not old_family_id:
+        return user
+    others = await database["users"].find_one(
+        {"family_id": old_family_id, "user_id": {"$ne": user["user_id"]}}, {"_id": 0, "user_id": 1})
+    if not others:
+        return user
+    await _remove_member_rows(database, old_family_id, user["user_id"])
+    fresh = new_id("family")
+    await _seed_new_family(database, user, fresh, user.get("email") or "", user.get("name") or "",
+                           user.get("picture"))
+    await database["users"].update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {"family_id": fresh}, "$unset": {"is_helper": "", "is_teen": ""}})
+    log.info("claimed account moved out of a shared household: %s", user["user_id"])
+    moved = {k: v for k, v in user.items() if k not in ("is_helper", "is_teen")}
+    moved["family_id"] = fresh
+    return moved
 
 
 async def start_email_confirmation(database, user: dict) -> dict:
@@ -7432,16 +7494,7 @@ async def exchange_session(payload: SessionIn):
         if not invite:
             raise HTTPException(status_code=404, detail="Invite not found")
 
-        if invite.get("expires_at") and _expired(invite["expires_at"]):
-            await database["family_invites"].update_one(
-                {"invite_id": invite["invite_id"]},
-                {"$set": {"status": "expired", "updated_at": utcnow()}},
-            )
-            raise HTTPException(status_code=410, detail="Invite has expired")
-
-        if invite.get("status") == "accepted" and invite.get("accepted_by_email") != email:
-            raise HTTPException(status_code=409, detail="Invite has already been accepted")
-
+        await _check_invite_usable(database, invite, email)
         target_family_id = invite["family_id"]
 
     user = await database["users"].find_one({"google_sub": google_sub}, {"_id": 0})
@@ -7535,7 +7588,7 @@ async def exchange_session(payload: SessionIn):
         if target_family_id:
             await join_household(database, user, target_family_id,
                                  invite_member_role(invite), previous_family_id=old_family_id)
-            await _bring_children_along(database, old_family_id, target_family_id)
+            await _leave_old_household(database, user, old_family_id, target_family_id)
 
     if invite:
         await database["family_invites"].update_one(
@@ -7634,13 +7687,7 @@ async def exchange_apple_session(payload: AppleSessionIn):
             {"token": payload.invite_token}, {"_id": 0})
         if not invite:
             raise HTTPException(status_code=404, detail="Invite not found")
-        if invite.get("expires_at") and _expired(invite["expires_at"]):
-            await database["family_invites"].update_one(
-                {"invite_id": invite["invite_id"]},
-                {"$set": {"status": "expired", "updated_at": utcnow()}})
-            raise HTTPException(status_code=410, detail="Invite has expired")
-        if invite.get("status") == "accepted" and invite.get("accepted_by_email") != email:
-            raise HTTPException(status_code=409, detail="Invite has already been accepted")
+        await _check_invite_usable(database, invite, email)
         target_family_id = invite["family_id"]
 
     user = await database["users"].find_one({"apple_sub": apple_sub}, {"_id": 0})
@@ -7693,7 +7740,7 @@ async def exchange_apple_session(payload: AppleSessionIn):
         if target_family_id:
             await join_household(database, user, target_family_id,
                                  invite_member_role(invite), previous_family_id=old_family_id)
-            await _bring_children_along(database, old_family_id, target_family_id)
+            await _leave_old_household(database, user, old_family_id, target_family_id)
 
     if invite:
         await database["family_invites"].update_one(
@@ -7765,15 +7812,89 @@ async def _resolve_invite(database, invite_token: Optional[str], email: str):
     invite = await database["family_invites"].find_one({"token": invite_token}, {"_id": 0})
     if not invite:
         raise HTTPException(status_code=404, detail="Invite not found")
+    await _check_invite_usable(database, invite, email)
+    return invite, invite["family_id"]
+
+
+INVITE_USABLE_STATUSES = ("pending", "accepted")
+
+
+async def _check_invite_usable(database, invite: dict, email: str) -> None:
+    """Refuse an invitation that can no longer bring anyone in.
+
+    One rule for every way an invitation is used (email sign-in and sign-up,
+    Google, Apple, the signed-in accept). It used to refuse only an expired
+    invitation or one accepted by a different address, so a co-parent removed
+    from the household (their invitation set to "removed") could sign in again
+    with the same link, valid for 60 days, and be back in as a parent (full
+    review, 2026-12-06). Only a pending invitation, or the one this same
+    address already accepted, can be used.
+    """
     if invite.get("expires_at") and _expired(invite["expires_at"]):
         await database["family_invites"].update_one(
             {"invite_id": invite["invite_id"]},
             {"$set": {"status": "expired", "updated_at": utcnow()}},
         )
         raise HTTPException(status_code=410, detail="Invite has expired")
-    if invite.get("status") == "accepted" and invite.get("accepted_by_email") != email:
+    status = invite.get("status") or "pending"
+    if status not in INVITE_USABLE_STATUSES:
+        raise HTTPException(status_code=410, detail="This invitation is no longer valid")
+    if status == "accepted" and invite.get("accepted_by_email") != email:
         raise HTTPException(status_code=409, detail="Invite has already been accepted")
-    return invite, invite["family_id"]
+
+
+async def _leave_old_household(database, user: dict, old_family_id: Optional[str],
+                               new_family_id: str) -> None:
+    """What joining another household does to the one being left.
+
+    The children's profiles follow only when the person leaving was a parent
+    there and no other adult account stays behind (Roland, 2026-12-06: "move
+    only if last adult"). Before, ANY joiner took every child along: a dad
+    accepting his mother's invitation emptied the household his partner still
+    lived in, and a nanny or grandparent did the same.
+
+    The leaver's own member row in the old household is removed too. Left in
+    place, it still listed them there, and removing that stale row later moved
+    their account out of the household they had joined.
+    """
+    if not old_family_id or old_family_id == new_family_id:
+        return
+    # Resolved like the removal route does: a founder's row can predate user_id.
+    old_row = await _member_for_user(database, old_family_id, user)
+    was_parent = _is_parent_role(old_row.get("role"))
+    # Another adult who stays: a co-parent. A teen or a helper (nanny,
+    # grandparent) is not who the children live with.
+    others = 0
+    async for other in database["users"].find(
+            {"family_id": old_family_id, "user_id": {"$ne": user["user_id"]}},
+            {"_id": 0, "is_teen": 1, "is_helper": 1}):
+        if not other.get("is_teen") and not other.get("is_helper"):
+            others += 1
+    if was_parent and others == 0:
+        await _bring_children_along(database, old_family_id, new_family_id)
+    await _remove_member_rows(database, old_family_id, user["user_id"], old_row.get("member_id"))
+
+
+async def _remove_member_rows(database, family_id: str, user_id: str,
+                              member_id: Optional[str] = None) -> None:
+    """Delete an account's member row(s) in one household, rotations first.
+
+    By user_id, plus one row by member_id (a founder's row can predate
+    user_id). Every "whose turn?" rotation loses them before the rows go,
+    as every path that removes a member must do.
+    """
+    ids = set()
+    async for row in database["family_members"].find(
+            {"family_id": family_id, "user_id": user_id}, {"_id": 0, "member_id": 1}):
+        if row.get("member_id"):
+            ids.add(row["member_id"])
+    if member_id:
+        ids.add(member_id)
+    for mid in ids:
+        await _turns_without_member(database, family_id, mid)
+    await database["family_members"].delete_many({"family_id": family_id, "user_id": user_id})
+    if member_id:
+        await database["family_members"].delete_one({"family_id": family_id, "member_id": member_id})
 
 
 async def _bring_children_along(database, old_family_id: Optional[str], new_family_id: str):
@@ -7847,7 +7968,7 @@ async def _accept_invite_for_user(database, user: dict, invite: Optional[dict], 
         user = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
         await join_household(database, user, target_family_id,
                              invite_member_role(invite), previous_family_id=old_family_id)
-        await _bring_children_along(database, old_family_id, target_family_id)
+        await _leave_old_household(database, user, old_family_id, target_family_id)
         await log_activity(database, {"family_id": target_family_id,
                                       "user_id": user["user_id"],
                                       "name": user.get("name")},
@@ -8774,8 +8895,22 @@ async def delete_family_member(member_id: str, user=Depends(require_full_member)
         # parents. join_household now makes the join all-or-nothing, and
         # _enforce_parent_limit counts a typed "Parent" invite, so the state
         # can no longer be produced.
-        requester_is_rowless_owner = not remover.get("member_id")
-        if not requester_is_rowless_owner:
+        #
+        # The security re-check of 2026-12-06 still reached that state another
+        # way (two sign-ins sharing one row through an empty email), so "no
+        # row" is no longer taken on trust: it counts as the owner only for the
+        # household's EARLIEST adult account, which an invited member never is.
+        requester_is_rowless_owner = False
+        if not remover.get("member_id"):
+            if not await _is_earliest_adult(database, family_id, user["user_id"]):
+                raise HTTPException(status_code=403, detail="Only a parent can remove a co-parent.")
+            requester_is_rowless_owner = True
+        # The founder and last-parent guards protect PARENTS. A single parent
+        # removing a helper, a nanny or a teen leaves the household's parents
+        # exactly as they were; refusing that ("A household must keep at least
+        # one parent") left them unable to remove anyone at all.
+        removing_a_parent = _is_parent_role(member.get("role"))
+        if not requester_is_rowless_owner and removing_a_parent:
             if founder and member["member_id"] == founder.get("member_id"):
                 raise HTTPException(status_code=403, detail="The household founder cannot be removed.")
             # Never leave the household with no parent at all.
@@ -8786,14 +8921,20 @@ async def delete_family_member(member_id: str, user=Depends(require_full_member)
         # deleted. A fresh, empty household means they are never left pointing
         # at one they can no longer see.
         removed = await database["users"].find_one({"user_id": member["user_id"]}, {"_id": 0})
-        if removed:
+        # Only when the account still lives HERE. A stale row (someone who has
+        # since joined another household) must not pull them out of that one.
+        if removed and removed.get("family_id") == family_id:
             new_family_id = new_id("family")
             await _seed_new_family(database, removed, new_family_id,
                                    removed.get("email", ""), removed.get("name") or "Parent",
                                    removed.get("picture"))
+            # They are the parent of their own new household, so the helper or
+            # teen restriction they had HERE goes: kept, it locked them out of
+            # every parent action in a household of their own.
             await database["users"].update_one(
                 {"user_id": removed["user_id"]},
-                {"$set": {"family_id": new_family_id, "updated_at": utcnow()}})
+                {"$set": {"family_id": new_family_id, "updated_at": utcnow()},
+                 "$unset": {"is_helper": "", "is_teen": ""}})
         # Any invite they accepted to get here is spent; drop stale pending ones.
         await database["family_invites"].update_many(
             {"family_id": family_id, "accepted_by_user_id": member["user_id"]},
@@ -8805,8 +8946,11 @@ async def delete_family_member(member_id: str, user=Depends(require_full_member)
         # keep receiving this household's pushes. Drop both — the next sign-in
         # re-issues a session and re-registers a token against their new,
         # empty family, so removal is a clean break in both directions.
-        await database["user_sessions"].delete_many({"user_id": member["user_id"]})
-        await database["notification_tokens"].delete_many({"user_id": member["user_id"]})
+        # Only for an account that lived HERE: a stale row's owner now lives in
+        # another household, and their sessions and tokens belong to that one.
+        if removed and removed.get("family_id") == family_id:
+            await database["user_sessions"].delete_many({"user_id": member["user_id"]})
+            await database["notification_tokens"].delete_many({"user_id": member["user_id"]})
 
     await database["family_members"].delete_one({"member_id": member_id, "family_id": family_id})
 
@@ -10020,7 +10164,10 @@ async def family_invite(payload: InviteIn, user=Depends(require_full_member)):
 
 
 @app.get("/api/family/invites")
-async def family_invites(user=Depends(require_user)):
+async def family_invites(user=Depends(require_full_member)):
+    # Parents only: each row carries the invitation's link, and a helper who
+    # read it could hand a stranger a way in as a co-parent (full review,
+    # 2026-12-06). Creating and withdrawing were already parents-only.
     database = get_db()
     rows = []
     cursor = database["family_invites"].find(
@@ -10195,11 +10342,10 @@ async def invites_for_me(
             continue
         # Seen in the app counts as opened: the join card is the invitation.
         await _mark_invite_opened(database, item)
-        # Listing is NOT seeing: the app shows only the first invitation of
-        # this list. A sighting is recorded for ONE invitation, either when
-        # it is fetched for display (family_invite_lookup) or, for a device
-        # that blocks that URL, when the app names the invitation it actually
-        # showed in the X-Seen header of this same unblocked request.
+        # Listing is NOT agreeing, and neither is showing. The one yes the
+        # inviter's "Add now" may act on is the invited person's tap on Join:
+        # the app then names that invitation in the X-Seen header of this same
+        # read request, which gets through on a phone that cannot send writes.
         if seen_token and item.get("token") == seen_token:
             await _mark_invite_seen_by(database, item, user.get("user_id"))
         inviter = await database["users"].find_one(
@@ -11959,7 +12105,7 @@ async def delete_family_invite(invite_id: str, user=Depends(require_full_member)
 
 
 @app.post("/api/family/invites/{invite_id}/complete")
-async def complete_family_invite(invite_id: str, user=Depends(require_user)):
+async def complete_family_invite(invite_id: str, user=Depends(require_full_member)):
     """The inviter finishes the join from THEIR device.
 
     Field saga: the invitee's iPhone killed every write-shaped request no
@@ -11999,6 +12145,14 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
         )
     if invitee.get("family_id") == user["family_id"]:
         raise HTTPException(status_code=409, detail="They are already in your household")
+    # A teen or helper invitation turns an account into a restricted one. That
+    # is never done to somebody else's existing account from the inviter's
+    # phone: they accept it themselves (full review, 2026-12-06).
+    if invite_member_role(invite) in ("teen", "helper"):
+        raise HTTPException(
+            status_code=409,
+            detail="They need to accept this invitation in their own app.",
+        )
     # An account that has not proven it owns this address is not "them".
     if not email_confirmed(invitee):
         raise HTTPException(
@@ -12018,8 +12172,8 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
     if invite.get("seen_by_user_id") != invitee.get("user_id"):
         raise HTTPException(
             status_code=409,
-            detail="They have not seen the invitation in their app yet. "
-                   "Ask them to open Ahenora, then try again.",
+            detail="They have not said yes in their app yet. "
+                   "Ask them to open Ahenora and tap Join, then try again.",
         )
     fresh, joined = await _accept_invite_for_user(
         database, invitee, invite, user["family_id"]
@@ -12065,7 +12219,10 @@ async def family_invite_lookup(token: str, authorization: str = Header(default="
                 "expires_at": None, "handover": None, "household": None}
 
     await _mark_invite_opened(database, invite)
-    await _note_invite_seen_by_session(database, invite, authorization)
+    # Showing the card is not a yes: "Add now" waits for the invited person's
+    # own tap on Join, which the app reports with X-Seen on the invitation
+    # list (full review, 2026-12-06: a card merely displayed let the inviter
+    # pull the account in).
 
     # What is waiting on the other side of the link. An invitation that shows
     # only who sent it asks somebody to sign up for an unknown; showing the
