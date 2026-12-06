@@ -1456,7 +1456,7 @@ export default function Kitchen() {
 
   const histDate = (iso: string) => {
     const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString([], { day: '2-digit', month: 'short' });
+    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(localeFor(lang), { day: '2-digit', month: 'short' });
   };
 
 

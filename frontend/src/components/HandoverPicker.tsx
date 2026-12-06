@@ -18,6 +18,7 @@ import { api, HandoverCandidate } from '../api';
 import { glyphFor } from '../cardIcons';
 import { logger } from '../logger';
 import { useStore } from '../store';
+import { localeFor } from '../utils/date';
 import { PressScale } from './PressScale';
 
 type Props = {
@@ -65,7 +66,7 @@ export function HandoverPicker({ value, onChange, onAvailability }: Props) {
     if (!card.due_date) return t('handover_no_date');
     const when = new Date(card.due_date);
     if (Number.isNaN(when.getTime())) return t('handover_no_date');
-    const day = when.toLocaleDateString(lang, { weekday: 'long', day: 'numeric', month: 'short' });
+    const day = when.toLocaleDateString(localeFor(lang), { weekday: 'long', day: 'numeric', month: 'short' });
     return card.recurrence && card.recurrence !== 'none'
       ? `${day} · ${t('handover_repeats')}`
       : day;

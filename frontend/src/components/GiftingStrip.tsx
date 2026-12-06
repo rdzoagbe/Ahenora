@@ -5,6 +5,7 @@ import { Gift, ChevronRight, Plus } from 'lucide-react-native';
 import { SECRET_SANTA_ENABLED } from '../features';
 import { PressScale } from './PressScale';
 import { useStore } from '../store';
+import { localeFor } from '../utils/date';
 import { useUI, UIColors } from './Kit';
 import { Card, GiftPot, SantaDraw } from '../api';
 
@@ -32,11 +33,11 @@ interface Props {
 const MAX_ROWS = 4;
 
 function shortMonth(d: Date, lang: string): string {
-  try { return d.toLocaleDateString(lang, { month: 'short' }); }
+  try { return d.toLocaleDateString(localeFor(lang), { month: 'short' }); }
   catch { return d.toLocaleDateString(undefined, { month: 'short' }); }
 }
 function longMonth(d: Date, lang: string): string {
-  try { return d.toLocaleDateString(lang, { month: 'long' }); }
+  try { return d.toLocaleDateString(localeFor(lang), { month: 'long' }); }
   catch { return d.toLocaleDateString(undefined, { month: 'long' }); }
 }
 
@@ -95,7 +96,7 @@ export function GiftingStrip({
     const pot = first ? potByCard[first.card_id] : undefined;
     const target = pot ? (pot.target_total ?? pot.per_head * Math.max(pot.contributor_count, 2)) : 0;
     const birthdaySub = first
-      ? `${(first.title || '').trim()}, ${new Date(first.due_date as string).toLocaleDateString(lang, { day: 'numeric', month: 'long' })} · ${
+      ? `${(first.title || '').trim()}, ${new Date(first.due_date as string).toLocaleDateString(localeFor(lang), { day: 'numeric', month: 'long' })} · ${
         pot ? t('gp_chip', { total: String(pot.total_pledged), target: String(Math.round(target)) }) : t('gp_start_short')}`
       : '';
     const draw = hasSanta ? draws[0] : null;

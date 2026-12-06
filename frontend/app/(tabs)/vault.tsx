@@ -39,7 +39,7 @@ import { logger } from '../../src/logger';
 import { apiErrorText } from '../../src/apiError';
 import { refreshOutcome } from '../../src/refreshOutcome';
 import { onVaultChanged } from '../../src/vaultChanged';
-import { parseDisplayDate } from '../../src/dateDisplay';
+import { parseDisplayDate, pickerLocale } from '../../src/dateDisplay';
 import { localDayIso, localeFor } from '../../src/utils/date';
 import { SECTION_ART } from '../../src/sectionArt';
 
@@ -63,10 +63,10 @@ function isImageDoc(doc: { mime_type?: string; image_base64?: string }) {
   return !doc.image_base64 || doc.image_base64.startsWith('data:image') || !doc.image_base64.startsWith('data:');
 }
 
-function updatedLine(iso: string, t: (k: string) => string) {
+function updatedLine(iso: string, t: (k: string) => string, lang?: string) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return `${t('vault_updated')} ${d.toLocaleDateString([], { month: 'short', day: '2-digit' })}`;
+  return `${t('vault_updated')} ${d.toLocaleDateString(localeFor(lang), { month: 'short', day: '2-digit' })}`;
 }
 
 
@@ -141,7 +141,7 @@ export default function Vault() {
 
   const saveExpiry = async (doc: VaultDoc, chosen: string | null) => {
     // The picker speaks the display string it shows; the server wants a date.
-    const parsed = chosen ? parseDisplayDate(chosen, localeFor(lang)) : null;
+    const parsed = chosen ? parseDisplayDate(chosen, pickerLocale(lang)) : null;
     if (chosen && !parsed) { showToast(t('vault_could_not_save'), 'error'); return; }
     // The day, not the moment. toISOString() of local midnight was "the
     // evening before, UTC", and a co-parent in another timezone read the
@@ -938,7 +938,7 @@ export default function Vault() {
               </View>
             </View>
             <Text style={styles.previewMeta}>
-              {t(preview.category.toLowerCase())} · {updatedLine(preview.created_at, t)}
+              {t(preview.category.toLowerCase())} · {updatedLine(preview.created_at, t, lang)}
               {preview.file_name ? ` · ${preview.file_name}` : ''}
               {preview.owner_name ? ` · ${preview.owner_name}` : ''}
             </Text>
@@ -1056,10 +1056,12 @@ export default function Vault() {
       <DatePickerSheet
         visible={!!expiryFor}
         value={expiryFor?.expiry_date
-          ? new Date(expiryFor.expiry_date).toLocaleDateString(localeFor(lang),
+          ? new Date(expiryFor.expiry_date).toLocaleDateString(pickerLocale(lang),
               { day: 'numeric', month: 'short', year: 'numeric' })
           : null}
         title={t('vault_set_expiry')}
+        yearsBack={5}
+        yearsAhead={15}
         onChange={(value) => { if (expiryFor) saveExpiry(expiryFor, value); }}
         onClose={() => setExpiryFor(null)}
       />

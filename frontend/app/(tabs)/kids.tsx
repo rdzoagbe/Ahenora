@@ -1826,7 +1826,7 @@ export default function Kids() {
               <PressScale testID="child-back" onPress={() => setFocusedChild(null)} style={styles.focusBack} accessibilityLabel={t('back')} hitSlop={6}>
                 <ChevronLeft color={ui.text} size={22} />
               </PressScale>
-              <Text style={styles.focusTitle} numberOfLines={1}>{activeChild.name}</Text>
+              <Text style={styles.focusTitle} numberOfLines={2}>{activeChild.name}</Text>
               {/* A teen opens their own conversation; a young child opens the
                   note thread a parent writes to them, which they read in kid
                   mode. Either way the button only appears when the server has
@@ -3622,8 +3622,8 @@ const createStyles = (ui: UIColors) => StyleSheet.create({
   hubAddText: { fontFamily: 'Figtree_700Bold', fontSize: 15, color: ui.text },
   focusHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 6, marginBottom: 2 },
   focusBack: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: ui.card, borderWidth: 1, borderColor: ui.line },
-  focusTitle: { flex: 1, fontFamily: 'Figtree_800ExtraBold', fontSize: 22, letterSpacing: -0.3, color: ui.text },
-  focusMsg: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 36, paddingHorizontal: 12, borderRadius: 99, justifyContent: 'center', backgroundColor: ui.orangeDeep },
+  focusTitle: { flex: 1, minWidth: 0, fontFamily: 'Figtree_800ExtraBold', fontSize: 22, letterSpacing: -0.3, color: ui.text },
+  focusMsg: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 36, flexShrink: 0, paddingHorizontal: 12, borderRadius: 99, justifyContent: 'center', backgroundColor: ui.orangeDeep },
   focusMsgText: { color: '#FFFFFF', fontFamily: 'Figtree_800ExtraBold', fontSize: 12.5 },
   scroll: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 40 },
   bellWrap: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },

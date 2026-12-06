@@ -781,7 +781,7 @@ export default function MemberProfile() {
             <ChevronLeft color={ui.text} size={22} />
           </PressScale>
           <View style={styles.headMid}>
-            <Text style={styles.headName} numberOfLines={1}>{displayName}</Text>
+            <Text style={styles.headName} numberOfLines={2}>{displayName}</Text>
             <View style={[styles.headBadge, { backgroundColor: badgeTone.bg }]}>
               <Text style={[styles.headBadgeText, { color: badgeTone.fg }]}>{roleLabel}</Text>
             </View>
@@ -1407,7 +1407,7 @@ const createStyles = (ui: UIColors) => StyleSheet.create({
   },
   backBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   headMid: { flex: 1, alignItems: 'center', gap: 4 },
-  headName: { fontFamily: 'Figtree_800ExtraBold', fontSize: 18, color: ui.text, maxWidth: '90%' },
+  headName: { fontFamily: 'Figtree_800ExtraBold', fontSize: 18, color: ui.text, maxWidth: '90%', textAlign: 'center' },
   headBadge: { borderRadius: 999, paddingHorizontal: 9, paddingVertical: 2 },
   headBadgeText: { fontFamily: 'Figtree_700Bold', fontSize: 10.5, letterSpacing: 0.4, textTransform: 'uppercase' },
 

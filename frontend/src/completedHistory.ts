@@ -1,5 +1,5 @@
 import type { Card } from './api';
-import { isoWeek } from './utils/date';
+import { isoWeek, localeFor } from './utils/date';
 
 /**
  * What was ticked off, as the Done card on Home and the completed-history
@@ -23,10 +23,12 @@ export function doneWhen(iso: string | null | undefined, t: TFunc, lang: string,
   if (!iso) return '';
   const when = new Date(iso);
   if (Number.isNaN(when.getTime())) return '';
-  if (sameLocalDay(when, now)) return when.toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' });
+  // The app's language ('fr'), or a full locale ('en-GB') where a caller has one.
+  const locale = lang.includes('-') ? lang : localeFor(lang);
+  if (sameLocalDay(when, now)) return when.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
   const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
   if (sameLocalDay(when, yesterday)) return t('done_yesterday');
-  return when.toLocaleDateString(lang, { day: 'numeric', month: 'short' });
+  return when.toLocaleDateString(locale, { day: 'numeric', month: 'short' });
 }
 
 /** Completed cards, newest first, and how many of them were in the last 7 days. */
