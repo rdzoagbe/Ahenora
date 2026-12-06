@@ -6654,7 +6654,13 @@ def email_confirmed(user: dict) -> bool:
     return flag is None and bool(user.get("google_sub") or user.get("apple_sub"))
 
 
-_MAIL_NAME_LINKISH = re.compile(r"(://|www\.|@|\b[\w-]+\.(com|net|org|io|co|app|xyz|info|link|ly|me|ru|cn|top)\b)", re.I)
+# Anything that could be read as a link, an address or a number to call: a
+# scheme, "www", an @, a dot glued to letters ("evil.dev", "evil[.]com") or
+# spaced on both sides ("evil . com"), a run of digits, or a currency sign.
+# "Mr. Smith" and "Ama B." stay: a dot followed by a space is punctuation.
+_MAIL_NAME_LINKISH = re.compile(
+    r"(://|www|@|[A-Za-z0-9](\.|\[\.\]|\(\.\))[A-Za-z]{2,}|[A-Za-z0-9]\s+\.\s*[A-Za-z]{2,}"
+    r"|\d[\d\s().+-]{5,}\d|[$€£])", re.I)
 
 
 def mail_greeting_name(name: Optional[str]) -> str:
@@ -6766,7 +6772,8 @@ async def _provider_email_update(database, user: dict, email: str, verified: boo
     if email == current:
         return {}
     taken = await database["users"].find_one(
-        {"email": email, "user_id": {"$ne": user["user_id"]}}, {"_id": 0, "user_id": 1})
+        {"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"},
+         "user_id": {"$ne": user["user_id"]}}, {"_id": 0, "user_id": 1})
     if taken:
         return {}
     return {"email": email, "email_verified": True}
@@ -8047,7 +8054,8 @@ async def send_email_confirmation_code(body: Optional[SendCodeIn] = None,
     # only a tap on "send again" replaces it.
     if body is not None and body.auto:
         expires = _coerce_dt(user.get("email_code_expires_at"))
-        if user.get("email_code_hash") and expires is not None and expires > utcnow():
+        if (user.get("email_code_hash") and expires is not None and expires > utcnow()
+                and int(user.get("email_code_attempts") or 0) < EMAIL_CONFIRM_MAX_ATTEMPTS):
             return {"ok": True, "sent": False, "kept": True,
                     "email_configured": bool(RESEND_API_KEY and INVITE_FROM_EMAIL)}
     identity = f"email-code-send:{user['user_id']}"
@@ -8093,7 +8101,10 @@ async def confirm_email_code(payload: ConfirmEmailIn, user=Depends(require_user)
     if not row.get("email_code_hash") or not code or expires is None or expires < utcnow():
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad)
-    if not await _claim_code_attempt(database["users"], {"user_id": user["user_id"]},
+    # Tied to the code read above: a new code sent in between has its own
+    # attempts, which a guess at the old one must not spend.
+    if not await _claim_code_attempt(database["users"],
+                                     {"user_id": user["user_id"], "email_code_hash": row["email_code_hash"]},
                                      "email_code_attempts", EMAIL_CONFIRM_MAX_ATTEMPTS):
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad)
@@ -8428,7 +8439,8 @@ async def reset_password(payload: ResetPasswordIn):
     if not record or not code or expires is None or expires < utcnow():
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad_code)
-    if not await _claim_code_attempt(database["password_resets"], {"user_id": record["user_id"]},
+    if not await _claim_code_attempt(database["password_resets"],
+                                     {"user_id": record["user_id"], "code_hash": record.get("code_hash", "")},
                                      "attempts", PASSWORD_RESET_MAX_ATTEMPTS):
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad_code)

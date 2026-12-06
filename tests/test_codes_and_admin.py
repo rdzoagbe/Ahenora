@@ -163,6 +163,8 @@ class CodesAndAdmin(unittest.TestCase):
         upd = server._provider_email_update
         self.assertEqual(run(upd(self.db, user, "new@x.com", False)), {})
         self.assertEqual(run(upd(self.db, user, "taken@x.com", True)), {})
+        run(self.db["users"].insert_one({"user_id": "u3", "email": "Bob@X.com"}))
+        self.assertEqual(run(upd(self.db, user, "bob@x.com", True)), {})   # whatever the case
         self.assertEqual(run(upd(self.db, user, "", True)), {})
         self.assertEqual(run(upd(self.db, user, "old@x.com", True)), {})
         self.assertEqual(run(upd(self.db, user, "new@x.com", True)),
@@ -176,8 +178,11 @@ class CodesAndAdmin(unittest.TestCase):
         self.assertEqual(g("  Ama \n Mensah "), "Ama Mensah")
         self.assertEqual(g(None), "there")
         self.assertEqual(g(""), "there")
+        for ok in ("Mr. Smith", "Dr. Ama", "J.R. Smith", "Ama B.", "Jean-Pierre", "O'Neil", "Zoë"):
+            self.assertEqual(g(ok), ok, ok)
         for bad in ("Claim at https://evil.example", "www.evil.example", "win at evil.com now",
-                    "write to me@evil.example"):
+                    "write to me@evil.example", "Win $500 at evil.dev", "Go to evil.example",
+                    "evil . com", "evil[.]com", "call 0612345678"):
             self.assertEqual(g(bad), "there", bad)
         self.assertLessEqual(len(g("A" * 200)), 40)
 
@@ -200,6 +205,14 @@ class CodesAndAdmin(unittest.TestCase):
         self.assertTrue(out.get("kept"))
         self.assertEqual(u()["email_code_hash"], first)
         self.assertEqual(len(self.sent), 1)
+        # A code with no attempts left is no use to keep.
+        run(self.db["users"].update_one({"user_id": "u1"}, {"$set": {
+            "email_code_attempts": server.EMAIL_CONFIRM_MAX_ATTEMPTS}}))
+        server._auth_fail.clear()
+        out = run(server.send_email_confirmation_code(server.SendCodeIn(auto=True), user=u(), database=self.db))
+        self.assertFalse(out.get("kept"))
+        self.assertEqual(len(self.sent), 2)
+        self.sent.pop()
         # A tap on "send again" replaces it.
         run(server.send_email_confirmation_code(None, user=u(), database=self.db))
         self.assertEqual(len(self.sent), 2)
