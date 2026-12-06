@@ -81,6 +81,7 @@ import { usePremiumGate, LockBadge, PremiumPreviewBanner } from '../../src/compo
 import { useUI, UIColors } from '../../src/components/Kit';
 import PolicyNotice from '../../src/components/PolicyNotice';
 import { whereItWent } from '../../src/shoppingAisles';
+import { cache } from '../../src/cache';
 import { api, logEvent, ActivityEntry, Announcement, Card, CardType, ChatThreadSummary, CustodyConfig, FamilyMember, GiftPot, MealPlan, SantaDraw, HandoffNote, WeeklyReport , Room } from '../../src/api';
 import { syncCardReminderNotifications, syncMorningDigest, syncDinnerReminder, syncSundayRecap, ensureAskedNotificationPermissionOnce } from '../../src/notifications';
 import { logger } from '../../src/logger';
@@ -1306,6 +1307,9 @@ export default function Feed() {
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     const before = { items: cardsRef.current.length };
+    // A pull is a request for fresh numbers: the member list (stars) is cached
+    // for 30s, so drop it first or the Stars tile can answer from that copy.
+    cache.invalidate('familyMembers');
     // load() clears `refreshing` itself in its finally, so nothing does it here.
     const loaded = await load();
     // And then say so. A spinner that turns and stops is not an answer: on a

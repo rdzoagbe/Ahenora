@@ -212,7 +212,11 @@ export default function MetricsScreen() {
   const topRef = useRef<View>(null);
   const billingRef = useRef<View>(null);
   const supportRef = useRef<View>(null);
-  const stopFollowing = useCallback(() => { following.current = false; }, []);
+  const stopFollowing = useCallback(() => {
+    following.current = false;
+    // Nothing is left to wait for once the page has let go.
+    if (followStop.current) { clearTimeout(followStop.current); followStop.current = null; }
+  }, []);
   // Measured, not remembered from onLayout: on the web a layout event fires
   // when a view changes SIZE, and a heading pushed down the page keeps its
   // size. Its distance from the top of the content is the same number
@@ -226,15 +230,22 @@ export default function MetricsScreen() {
     if (followStart.current === null) followStart.current = now;
     if (now - followStart.current > FOLLOW_MAX_MS) { stopFollowing(); return; }
     if (followStop.current) clearTimeout(followStop.current);
+    // The wait never runs past the cap: a report landing at 29s must not
+    // buy another full 8s of following.
+    const nextWait = () => {
+      const started = followStart.current ?? Date.now();
+      return Math.min(FOLLOW_MS, Math.max(0, FOLLOW_MAX_MS - (Date.now() - started)));
+    };
     const quiet = () => {
+      if (!following.current) return;
       const started = followStart.current ?? Date.now();
       if (pendingLoads.current > 0 && Date.now() - started < FOLLOW_MAX_MS) {
-        followStop.current = setTimeout(quiet, FOLLOW_MS);
+        followStop.current = setTimeout(quiet, nextWait());
       } else {
         stopFollowing();
       }
     };
-    followStop.current = setTimeout(quiet, FOLLOW_MS);
+    followStop.current = setTimeout(quiet, nextWait());
     const seq = ++followSeq.current;
     top.measureInWindow((_x, topY) => {
       section.measureInWindow((_sx, sectionY) => {
@@ -253,6 +264,14 @@ export default function MetricsScreen() {
     });
   }, [jumpTo, stopFollowing]);
   useEffect(() => () => { if (followStop.current) clearTimeout(followStop.current); }, []);
+  // On the web, PageDown, arrows or space scroll the page even when nothing
+  // inside it has focus, so the ScrollView's own onKeyDown never hears them.
+  // Listen on the window instead, while there is a section to follow.
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !jumpTo || typeof window === 'undefined') return;
+    window.addEventListener('keydown', stopFollowing, true);
+    return () => window.removeEventListener('keydown', stopFollowing, true);
+  }, [jumpTo, stopFollowing]);
   const [showClosedTickets, setShowClosedTickets] = useState(false);
   const [showAllSubs, setShowAllSubs] = useState(false);
   const [billing, setBilling] = useState<BillingEventLog | null>(null);

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from '../src/components/KeyboardAwareScrollView';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -158,63 +158,72 @@ export default function Onboarding() {
     next();
   };
 
+  // What the first attempt seeded. Retrying after the final save failed must
+  // only retry the save: running the seeding again would add every child,
+  // chore, task, shopping item and invitation a second time.
+  const seeded = useRef<{ madeKids: string[]; kidFailed: boolean; inviteFailed: boolean; email: string } | null>(null);
+
   const finish = async () => {
     if (finishing) return;
     setFinishing(true);
 
-    // Seed whatever the user left filled. Each is best-effort — one failure
-    // never blocks the others or the flag.
-    //
-    // The children first, with their first chores: one chore per child per
-    // pick, nobody's turn to rotate. A name left blank is a child not added;
-    // a child that could not be added is said, not swallowed.
-    const kidsToAdd = withChildren ? kidNames.map((n) => n.trim()).filter(Boolean) : [];
-    const picks = STARTER_CHORES.filter((c) => chorePicks.includes(c.key));
-    const madeKids: string[] = [];
-    let madeChores = 0;
-    let kidFailed = false;
-    for (const name of kidsToAdd) {
-      try {
-        const member = await api.createFamilyMember({ name, starting_stars: 0 });
-        madeKids.push(member.name || name);
-        for (const c of picks) {
-          try {
-            await api.createChore({ title: t(c.labelKey), icon: c.icon, frequency: 'daily',
-              assigned_members: [member.member_id], rotate: false, star_reward: c.stars });
-            madeChores += 1;
-          } catch (e) { logger.warn('onboarding seed chore failed', e); }
-        }
-      } catch (e) { logger.warn('onboarding seed child failed', e); kidFailed = true; }
-    }
-    setSeededKids(madeKids);
-    setSeededChores(madeChores);
-    if (madeKids.length) logEvent('onboarding_kids_seeded');
+    if (!seeded.current) {
+      // Seed whatever the user left filled. Each is best-effort — one failure
+      // never blocks the others or the flag.
+      //
+      // The children first, with their first chores: one chore per child per
+      // pick, nobody's turn to rotate. A name left blank is a child not added;
+      // a child that could not be added is said, not swallowed.
+      const kidsToAdd = withChildren ? kidNames.map((n) => n.trim()).filter(Boolean) : [];
+      const picks = STARTER_CHORES.filter((c) => chorePicks.includes(c.key));
+      const madeKids: string[] = [];
+      let madeChores = 0;
+      let kidFailed = false;
+      for (const name of kidsToAdd) {
+        try {
+          const member = await api.createFamilyMember({ name, starting_stars: 0 });
+          madeKids.push(member.name || name);
+          for (const c of picks) {
+            try {
+              await api.createChore({ title: t(c.labelKey), icon: c.icon, frequency: 'daily',
+                assigned_members: [member.member_id], rotate: false, star_reward: c.stars });
+              madeChores += 1;
+            } catch (e) { logger.warn('onboarding seed chore failed', e); }
+          }
+        } catch (e) { logger.warn('onboarding seed child failed', e); kidFailed = true; }
+      }
+      setSeededKids(madeKids);
+      setSeededChores(madeChores);
+      if (madeKids.length) logEvent('onboarding_kids_seeded');
 
-    const title = taskTitle.trim();
-    if (title) {
-      try { await api.createCard({ type: 'TASK', title }); }
-      catch (e) { logger.warn('onboarding seed task failed', e); }
-    }
-    const names = shopItems.map((n) => n.trim()).filter(Boolean);
-    if (names.length) {
-      try { await api.bulkAddShopping(names); }
-      catch (e) { logger.warn('onboarding seed shopping failed', e); }
-    }
-    // Before the invite, because the co-parent's first sight of the app should
-    // already have the schedule in it. Best-effort like every other seed.
-    if (custodyWeeks) {
-      try {
-        await api.setCustody({ enabled: true, our_weeks: custodyWeeks, away_label: '' });
-        logEvent('onboarding_custody_set');
-      } catch (e) { logger.warn('onboarding custody failed', e); }
-    }
+      const title = taskTitle.trim();
+      if (title) {
+        try { await api.createCard({ type: 'TASK', title }); }
+        catch (e) { logger.warn('onboarding seed task failed', e); }
+      }
+      const names = shopItems.map((n) => n.trim()).filter(Boolean);
+      if (names.length) {
+        try { await api.bulkAddShopping(names); }
+        catch (e) { logger.warn('onboarding seed shopping failed', e); }
+      }
+      // Before the invite, because the co-parent's first sight of the app should
+      // already have the schedule in it. Best-effort like every other seed.
+      if (custodyWeeks) {
+        try {
+          await api.setCustody({ enabled: true, our_weeks: custodyWeeks, away_label: '' });
+          logEvent('onboarding_custody_set');
+        } catch (e) { logger.warn('onboarding custody failed', e); }
+      }
 
-    const email = inviteEmail.trim();
-    let inviteFailed = false;
-    if (email && /\S+@\S+\.\S+/.test(email)) {
-      try { await api.invite(email); }
-      catch (e) { logger.warn('onboarding invite failed', e); inviteFailed = true; }
+      const email = inviteEmail.trim();
+      let inviteFailed = false;
+      if (email && /\S+@\S+\.\S+/.test(email)) {
+        try { await api.invite(email); }
+        catch (e) { logger.warn('onboarding invite failed', e); inviteFailed = true; }
+      }
+      seeded.current = { madeKids, kidFailed, inviteFailed, email };
     }
+    const { madeKids, kidFailed, inviteFailed, email } = seeded.current;
 
     try {
       // Only mark done — and leave — if the flag actually persists, else the

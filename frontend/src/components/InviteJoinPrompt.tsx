@@ -20,6 +20,9 @@ export function InviteJoinPrompt() {
   const { user, t, theme, refreshUser, refreshSubscription } = useStore();
   const c = theme.colors;
   const [token, setToken] = useState<string | null>(null);
+  // Which account the card was found for. Signing out (or in as somebody
+  // else) must not leave the last account's invitation on screen.
+  const [tokenOwner, setTokenOwner] = useState<string | null>(null);
   const [inviterName, setInviterName] = useState('');
   const [relationship, setRelationship] = useState('');
   // What this invitation put aside, and how big the household is. Asking
@@ -54,7 +57,17 @@ export function InviteJoinPrompt() {
     // Keyed on the account too: signing out and in as somebody else must
     // look again, not keep the previous account's answer.
     const key = userId ? `${userId}:${confirmed}` : null;
-    if (!key || checkedAs.current === key) return;
+    if (!key) {
+      // Signed out: the card goes, and the next sign-in (even the same
+      // account) looks afresh, so a joined or withdrawn invite never comes
+      // back with no timer left to close it.
+      if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; }
+      setToken(null); setTokenOwner(null);
+      setGone(false); setError(null); setJoined(false); setBusy(false);
+      checkedAs.current = null;
+      return;
+    }
+    if (checkedAs.current === key) return;
     checkedAs.current = key;
     let cancelled = false;
 
@@ -68,7 +81,7 @@ export function InviteJoinPrompt() {
         if (first?.token && !cancelled) {
           setInviterName(first.inviter_name);
           setRelationship(first.relationship || '');
-          showInvite(first.token);
+          setTokenOwner(userId); showInvite(first.token);
           // invitesForMe answers who and what role, not what is waiting. One
           // more lookup so this card reads the same whichever route found the
           // invitation — and it is best effort, because failing it would turn
@@ -105,7 +118,7 @@ export function InviteJoinPrompt() {
           setRelationship(info.relationship || '');
           setHandover(info.handover || null);
           setHousehold(info.household || null);
-          showInvite(candidate);
+          setTokenOwner(userId); showInvite(candidate);
         }
       } catch (e: any) {
         logger.warn('pending invite lookup failed', e?.message || e);
@@ -246,7 +259,7 @@ export function InviteJoinPrompt() {
     setError(`${t('invite_join_error')}${reason ? ` (${reason})` : ''}`);
   };
 
-  if (!token) return null;
+  if (!token || !userId || tokenOwner !== userId) return null;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={dismiss}>

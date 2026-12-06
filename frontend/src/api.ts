@@ -2949,10 +2949,13 @@ export const api = {
       stars?: number;
       completed_at: string | null;
     }[] }>('/family/teen-approvals'),
-  resolveTeenApproval: (cardId: string, approve: boolean, stars = 1) =>
-    request<{ ok: boolean; status: string }>(`/family/teen-approvals/${cardId}`, {
+  resolveTeenApproval: (cardId: string, approve: boolean, stars = 1) => {
+    // Approving pays stars, so the cached member list (the Stars tile) is stale.
+    cache.invalidate('familyMembers');
+    return request<{ ok: boolean; status: string }>(`/family/teen-approvals/${cardId}`, {
       method: 'POST', body: { approve, stars },
-    }),
+    }).finally(() => cache.invalidate('familyMembers'));
+  },
 
   // Teen mode — the only endpoints a teen account can reach.
   teenMe: () => request<{ user_id: string; name: string; email?: string; family_id: string; language: string; is_teen: true }>('/teen/me'),
@@ -3076,7 +3079,9 @@ export const api = {
   listRedemptions: (status?: Redemption['status']) =>
     request<Redemption[]>(`/redemptions${status ? `?status=${status}` : ''}`),
   fulfilRedemption: (id: string) => {
-    return request<Redemption>(`/redemptions/${id}/fulfil`, { method: 'POST' });
+    cache.invalidate('familyMembers');
+    return request<Redemption>(`/redemptions/${id}/fulfil`, { method: 'POST' })
+      .finally(() => cache.invalidate('familyMembers'));
   },
   cancelRedemption: (id: string) => {
     cache.invalidate('familyMembers');
