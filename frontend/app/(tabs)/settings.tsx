@@ -53,6 +53,7 @@ import { Card, Chevron, Divider, IconTile, MiniRow, NavRow, ScreenHeader, StatBo
 import { useStore } from '../../src/store';
 import { openReview } from '../../src/reviewPrompt';
 import { api, reportPushFailure, Card as CardType, Entitlements, FamilyInvite, FamilyMember, NotificationSettings } from '../../src/api';
+import { isParentRole } from '../../src/household';
 import { joinUrl } from '../../src/inviteShare';
 import { LANG_NAMES } from '../../src/i18n';
 import { personTone } from '../../src/homeFamily';
@@ -336,7 +337,7 @@ export default function Settings() {
   const coParents = useMemo(
     () => members.filter((m) => {
       const role = m.role?.toLowerCase() || '';
-      return m.has_account && (role === 'parent' || role === 'co-parent');
+      return m.has_account && isParentRole(role);
     }),
     [members],
   );

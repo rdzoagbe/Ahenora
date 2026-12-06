@@ -232,8 +232,7 @@ class EmailConfirmation(unittest.TestCase):
     def test_an_unconfirmed_session_never_stamps_an_invitation_as_seen(self):
         invite = self._seed_household_with_invite("victim@x.com")
         out = self.register()
-        run(server._note_invite_seen_by_session(
-            self.db, invite, f"Bearer {out['session_token']}"))
+        run(server.invites_for_me(x_seen=invite["token"], user=self.user(out["user"]["user_id"])))
         stored = run(self.db["family_invites"].find_one({"invite_id": "inv1"}))
         self.assertIsNone(stored.get("seen_by_user_id"))
 
