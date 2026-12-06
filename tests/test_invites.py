@@ -44,6 +44,15 @@ class FakeColl:
     async def insert_one(self, doc):
         self.rows.append(dict(doc))
 
+    async def delete_many(self, q):
+        self.rows = [r for r in self.rows if not self._match(r, q)]
+
+    async def delete_one(self, q):
+        for i, r in enumerate(self.rows):
+            if self._match(r, q):
+                del self.rows[i]
+                return
+
     async def update_many(self, q, u):
         n = 0
         for r in self.rows:
@@ -289,7 +298,10 @@ class SignedInAccept(LoginJoinsFamily):
         self.assertEqual(fam_of["m_j"], "fam_main")
         self.assertEqual(fam_of["m_a"], "fam_main")
         self.assertEqual(fam_of["m_r2"], "fam_solo")
-        self.assertEqual(fam_of["m_w"], "fam_solo")
+        # Her own row in the household she left goes (full review, 2026-12-06):
+        # left there, it still listed her, and removing it later moved her out
+        # of the household she had joined.
+        self.assertNotIn("m_w", fam_of)
         # History follows the moved child.
         self.assertEqual(db["star_transactions"].rows[0]["family_id"], "fam_main")
 
