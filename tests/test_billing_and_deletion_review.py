@@ -101,10 +101,11 @@ class TheStoreSubscription(Base):
         self.rc("CANCELLATION", "dad")
         self.assertEqual(self.family()["rc_app_user_id"], "mum")
 
-    def test_another_adult_buying_becomes_the_payer(self):
+    def test_another_adult_buying_the_same_plan_does_not_take_over(self):
+        # Small points after the review: the first payer stays.
         self.buy("mum")
         self.buy("dad")
-        self.assertEqual(self.family()["rc_app_user_id"], "dad")
+        self.assertEqual(self.family()["rc_app_user_id"], "mum")
 
     def test_a_household_paying_by_card_keeps_its_plan_when_the_store_one_expires(self):
         self.buy("mum")

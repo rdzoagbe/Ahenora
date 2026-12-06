@@ -16,11 +16,22 @@
  * the kind of thing that goes wrong quietly when two places answer it.
  */
 
-/** Parent-level: the founder and any co-parent. A child, a teen, a grandparent
- *  or a nanny invited as a helper are all members, and none of them is this. */
+/** The words an inviter types for a parent. Kept identical to the server's
+ *  PARENT_ROLES (a test compares them): someone invited as "Dad" or "Maman"
+ *  is a parent, not an ordinary member. */
+export const PARENT_ROLES: readonly string[] = [
+  'parent', 'co-parent', 'coparent', 'co parent',
+  'dad', 'daddy', 'mum', 'mummy', 'mom', 'mommy', 'father', 'mother',
+  'papa', 'mama', 'maman', 'père', 'pere', 'mère', 'mere',
+  'papá', 'mamá', 'padre', 'madre', 'vater', 'mutter', 'vati', 'mutti',
+];
+
+/** Parent-level: the founder, any co-parent, or a Dad/Mum. A child, a teen, a
+ *  grandparent or a nanny invited as a helper are all members, and none of
+ *  them is this. */
 export function isParentRole(role?: string | null): boolean {
-  const r = String(role || '').trim().toLowerCase();
-  return r === 'parent' || r === 'co-parent';
+  const r = String(role || '').split(/\s+/).filter(Boolean).join(' ').toLowerCase();
+  return PARENT_ROLES.includes(r);
 }
 
 /** How many parent-level adults the household has. */

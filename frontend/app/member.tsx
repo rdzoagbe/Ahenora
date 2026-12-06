@@ -13,6 +13,7 @@ import { useKidsSectionsHidden } from '../src/kidsSections';
 import { useUI, UIColors } from '../src/components/Kit';
 import { useStore } from '../src/store';
 import { api, FamilyMember, Medicine, MemberJob, MemberJobsToday, MemberRecord, Redemption, Reward, StarTransaction, Vaccination } from '../src/api';
+import { isParentRole } from '../src/household';
 import { KidPageTop } from '../src/components/KidPageTop';
 import { personTone } from '../src/homeFamily';
 import { localDayIso, localeFor } from '../src/utils/date';
@@ -27,7 +28,7 @@ type Kind = 'parent' | 'teen' | 'kid' | 'helper' | 'member';
 
 function kindOf(role: string): Kind {
   const r = (role || '').toLowerCase();
-  if (r === 'parent' || r === 'co-parent') return 'parent';
+  if (isParentRole(r)) return 'parent';
   if (r === 'teen') return 'teen';
   if (r === 'child') return 'kid';
   if (r === 'helper') return 'helper';
