@@ -253,10 +253,12 @@ async def run(r):
                     }""", arg=sel, timeout=12000)
             except Exception:
                 pass
-            # Then judged where it rests once the page has let go: the
-            # follow window is 8s from opening, and a report that lands after
-            # an early success could still push the section away (review).
-            settle = 9.5 - (asyncio.get_running_loop().time() - opened)
+            # Then judged where it rests once the page has let go. It follows
+            # until every report has arrived and the page has been still for
+            # 8s (capped at 30s); this backend answers within a couple of
+            # seconds, so by 12.5s it has let go and a section that drifts
+            # away afterwards fails here.
+            settle = 12.5 - (asyncio.get_running_loop().time() - opened)
             if settle > 0:
                 await p2.wait_for_timeout(int(settle * 1000))
             box = await p2.locator(sel).bounding_box()
