@@ -4,8 +4,8 @@
  * The final design Roland chose (2026-10-26): "What's cooking" over the
  * tab, then tonight's dinner as a card, the days that follow as a strip of
  * tiles with a picture each (a dashed "Plan" where nothing is), and what
- * still has to be bought, before the planner, the ideas and the camera that
- * were already there. This pins:
+ * still has to be bought, before the planner that was already there. Since
+ * 2026-12-08 the ideas and the recipe camera sit above tonight. This pins:
  *
  *  - today and the days after it are the weekday keys the Kitchen files
  *    meals under, in order, wrapping past Sunday;
@@ -95,6 +95,18 @@ describe('the screen', () => {
     expect(screen).toContain('testID="kitchen-tonight"');
     expect(screen).toContain('testID="kitchen-tonight-cook"');
     expect(screen).toContain('testID="kitchen-week"');
+  });
+
+  it('puts the ideas and the recipe camera above tonight', () => {
+    // Roland, 2026-12-08: they are what the page is for, so they come first.
+    const ideas = screen.indexOf('testID="meal-suggest"');
+    const camera = screen.indexOf('testID="capture-recipe"');
+    const tonight = screen.indexOf('testID="kitchen-tonight"');
+    const week = screen.indexOf('testID="kitchen-week"');
+    expect(ideas).toBeGreaterThan(-1);
+    expect(camera).toBeGreaterThan(ideas);
+    expect(tonight).toBeGreaterThan(camera);
+    expect(week).toBeGreaterThan(tonight);
   });
 
   it('puts the tabs in the order they are used: meals, list, spending', () => {
