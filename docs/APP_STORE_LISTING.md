@@ -88,6 +88,10 @@ PRIVATE BY DESIGN
 We don't sell your data. Everything is encrypted in transit, and you're always in control — manage notifications, delete content, or delete your account any time from Settings.
 
 Every new household gets the whole app free for 14 days, with no card. After that, Free keeps two adults organised, and Family brings the kids' side — up to five children — with meal planning and unlimited scans. Bring calm to the kids' week — try Ahenora today.
+
+Terms of Use (EULA): https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
+Ahenora Terms: https://ahenora.com/terms.html
+Privacy Policy: https://ahenora.com/privacy.html
 ```
 
 ### Why these terms (October 2026: the kids' wedge)
@@ -218,6 +222,10 @@ Nous ne vendons pas vos données. Tout est chiffré pendant le transport, et vou
 Chaque nouveau foyer profite de toute l'app gratuitement pendant 14 jours, sans carte. Ensuite, la formule Gratuite garde deux adultes organisés, et Famille apporte le côté enfants — jusqu'à cinq enfants — avec les repas et les scans illimités.
 
 Ramenez le calme dans la semaine des enfants — essayez Ahenora.
+
+Conditions d'utilisation (CLUF) : https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
+Conditions d'Ahenora : https://ahenora.com/terms.html
+Politique de confidentialité : https://ahenora.com/privacy.html
 ```
 
 > Both lines that were once held back — the calendar review queue and the
@@ -283,6 +291,11 @@ they are different actions.
 ---
 
 ## Still to do
+
+- Every Description must end with a link to the Terms of Use (EULA). Apple stopped
+  the 1.3.1 review on 2026-12-09 because the subscriptions had no EULA link on the
+  product page. If Spanish or German get a Description in App Store Connect, add the
+  same three lines there, translated.
 
 - [ ] Add French (France) once 1.1.0 is approved
 - [ ] Screenshots with the app in French (the same re-shoot the website's phone

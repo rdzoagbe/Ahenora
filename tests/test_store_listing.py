@@ -127,6 +127,23 @@ class TheListing(unittest.TestCase):
             self.assertNotIn(", ", fields["Keywords"],
                              "%s wastes characters on spaces" % locale)
 
+    def test_every_description_links_to_the_terms_of_use(self):
+        """Apple stopped the 1.3.1 review (2026-12-09) for exactly this.
+
+        The app sells auto-renewable subscriptions, so the product page must
+        carry a working link to the Terms of Use (EULA). With Apple's standard
+        EULA, App Review asks for it in the Description of every localization.
+        """
+        described = {l: f["Description"] for l, f in self.locales.items()
+                     if "Description" in f}
+        self.assertIn("English (U.S.)", described)
+        self.assertIn("French (France)", described)
+        for locale, text in described.items():
+            for url in ("https://www.apple.com/legal/internet-services/itunes/dev/stdeula/",
+                        "https://ahenora.com/terms.html",
+                        "https://ahenora.com/privacy.html"):
+                self.assertIn(url, text, "%s description lacks %s" % (locale, url))
+
     def test_the_two_deliberate_omissions_stay_omitted(self):
         """Both were removed for meaning, and both look like obvious additions.
 
