@@ -13088,7 +13088,9 @@ MIN_SUPPORTED_RUNTIME = "4.0.0"
 # serves 1.2.1 — nothing native changed for iOS since — so this is the newest
 # build either store offers, which is what the two readers of it want to know.
 # 1.3.0 is on both stores (see MIN_SUPPORTED_RUNTIME above).
-CURRENT_STORE_VERSION = "1.3.0"
+# 1.3.1 (screenshots build, nothing native changed) is on the App Store since
+# 2026-12-10; Google Play stays on 1.3.0.
+CURRENT_STORE_VERSION = "1.3.1"
 
 
 @app.get("/api/app/version-info")

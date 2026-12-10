@@ -111,9 +111,8 @@ export const CURRENT_RELEASE = '2026-10-01';
 export const STORE_RELEASED: Record<string, string> = {
   // Google Play at 100%; the App Store followed within the week.
   '1.3.0': '2026-11-14',
-  // The day the build was made, App Store only. Set the real date when it is
-  // live, before this merges.
-  '1.3.1': '2026-12-05',
+  // App Store only, released 2026-12-10; Google Play stays on 1.3.0.
+  '1.3.1': '2026-12-10',
 };
 
 /** What the banner announces: the current release if one is set, else the store version. */
