@@ -97,7 +97,7 @@ describe('release notes', () => {
   });
 
   it('knows which store version is newest', () => {
-    expect(newestStoreVersion()).toBe('1.3.0');
+    expect(newestStoreVersion()).toBe('1.3.1');
   });
 
   it('store versions keep their own notes', () => {

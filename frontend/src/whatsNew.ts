@@ -15,6 +15,13 @@
  * A version with no entry here simply shows nothing.
  */
 export const WHATS_NEW: Record<string, string[]> = {
+  // An App Store build made for new screenshots: nothing native changed. It
+  // says what arrived over the air since 1.3.0 and was never announced.
+  '1.3.1': [
+    'wn_131_family',
+    'wn_131_calendar',
+    'wn_131_kitchen',
+  ],
   // The 2026-11 store build. Its own changes are invisible, so it says what
   // arrived over the air since 1.2.2 and was never announced. "Recently
   // deleted" has its own notice (PolicyNotice).
@@ -104,6 +111,8 @@ export const CURRENT_RELEASE = '2026-10-01';
 export const STORE_RELEASED: Record<string, string> = {
   // Google Play at 100%; the App Store followed within the week.
   '1.3.0': '2026-11-14',
+  // App Store only, released 2026-12-10; Google Play stays on 1.3.0.
+  '1.3.1': '2026-12-10',
 };
 
 /** What the banner announces: the current release if one is set, else the store version. */
