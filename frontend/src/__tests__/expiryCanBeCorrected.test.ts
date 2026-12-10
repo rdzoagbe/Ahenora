@@ -55,7 +55,8 @@ describe('the alert itself is the way in', () => {
 
 describe('saving', () => {
   it('turns the picker string into a date the server takes', () => {
-    expect(VAULT).toContain('parseDisplayDate(chosen, localeFor(lang))');
+    // Read back in the same locale the picker wrote it in (en-GB for English).
+    expect(VAULT).toContain('parseDisplayDate(chosen, pickerLocale(lang))');
     // As the day it is (2026-10-16), not toISOString() of local midnight: that
     // was the evening before in UTC, and a co-parent in another timezone read
     // the passport as expiring a day early.

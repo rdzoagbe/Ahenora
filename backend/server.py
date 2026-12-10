@@ -835,8 +835,20 @@ def is_admin_email(email: str) -> bool:
     return bool(email) and email.strip().lower() in ADMIN_EMAILS
 
 
+def _admin_address_proven(user: dict) -> bool:
+    """An admin address counts only on an account that has not been shown
+    NOT to own it. Since sign-up started asking for the emailed code, a new
+    account carries email_verified False until the code is entered, so a
+    stranger who registered an admin address while it was free got the admin
+    tools at once (full review, 2026-12-06). Rows from before that change have
+    no flag at all and keep working: the admin accounts are among them, and
+    locking them out of their own tools would be the worse failure.
+    """
+    return user.get("email_verified") is not False
+
+
 def is_admin_user(user: dict) -> bool:
-    return is_admin_email(user.get("email", ""))
+    return is_admin_email(user.get("email", "")) and _admin_address_proven(user)
 
 
 # Tester privileges belong to the HOUSEHOLD, not the email: the founder's
@@ -854,8 +866,10 @@ async def family_has_admin(database, family_id: str) -> bool:
     if cached and now - cached[0] < 60:
         return cached[1]
     has_admin = False
-    async for member in database["users"].find({"family_id": family_id}, {"_id": 0, "email": 1}):
-        if is_admin_email(member.get("email", "")):
+    async for member in database["users"].find(
+            {"family_id": family_id},
+            {"_id": 0, "email": 1, "email_verified": 1, "google_sub": 1, "apple_sub": 1}):
+        if is_admin_user(member):
             has_admin = True
             break
     _ADMIN_FAMILY_CACHE[family_id] = (now, has_admin)
@@ -2006,7 +2020,7 @@ def public_user(user: dict) -> dict:
         "picture": user.get("picture"),
         "family_id": user["family_id"],
         "language": user.get("language", "en"),
-        "is_admin": is_admin_email(user.get("email", "")),
+        "is_admin": is_admin_user(user),
         # Absent field (existing users predating onboarding) reads as True so
         # they never get sent through first-run setup. Only accounts explicitly
         # created with False (new sign-ups) see onboarding.
@@ -2196,7 +2210,8 @@ ACTIVITY_KEEP = 60
 async def log_activity(database, user: dict, kind: str, subject: str = "",
                        amount: Optional[int] = None, target: str = "",
                        shared: bool = True, ref: str = "",
-                       hidden_by: Optional[list] = None) -> None:
+                       hidden_by: Optional[list] = None,
+                       visible_to: Optional[list] = None) -> None:
     """Record who did what, for the household feed.
 
     The app could always say a task was done; it could never say by whom, so
@@ -2210,6 +2225,11 @@ async def log_activity(database, user: dict, kind: str, subject: str = "",
     household events (a member joining, the shopping list cleared) default to
     shared. `ref` links the line to the thing it describes — a card id — so
     deleting that thing can take its feed line with it.
+
+    `visible_to` narrows a shared line to the people who may see the card it
+    describes. A task handed to one person is seen by the parents and that
+    person only (review of 2026-12-06): its line in the feed must not name it
+    to a helper or a teen who cannot open it. None means the whole household.
     """
     if kind not in ACTIVITY_KINDS:
         return
@@ -2234,10 +2254,35 @@ async def log_activity(database, user: dict, kind: str, subject: str = "",
             # stays for everyone else, it just leaves your feed. Seeded here so
             # a surprise (a gift pot's celebrant) never sees the line at all.
             "hidden_by": [x for x in (hidden_by or []) if x],
+            **({"visible_to": [x for x in visible_to if x]} if visible_to is not None else {}),
             "created_at": utcnow(),
         })
     except Exception as exc:  # noqa: BLE001 — never break the caller
         log.warning("activity not recorded (%s): %s", kind, exc)
+
+
+def _activity_visible_to(row: dict, uid: Optional[str]) -> bool:
+    """Whether a feed line is for `uid`: their own, or shared and not scoped
+    away from them. Lines written before scoping carry no `visible_to` and stay
+    as they were."""
+    if row.get("actor_user_id") == uid:
+        return True
+    if row.get("shared") is False:
+        return False
+    vis = row.get("visible_to")
+    return vis is None or (uid is not None and uid in vis)
+
+
+async def _a_surprise_for(database, row: dict, uid: Optional[str]) -> bool:
+    """Whether this line is about a gift pot for `uid`. Such a line is hidden
+    from them when written, so it sat in their own "hidden" list, where it
+    named the surprise and could be put back on their feed (review of PR 828).
+    Looked up from the pot, so lines written before this check are covered."""
+    if not str(row.get("kind") or "").startswith("pot_") or not row.get("ref"):
+        return False
+    pot = await database["gift_pots"].find_one(
+        {"pot_id": row["ref"], "family_id": row.get("family_id")}, {"_id": 0, "for_user_id": 1})
+    return bool(pot and uid and pot.get("for_user_id") == uid)
 
 
 def public_activity(row: dict) -> dict:
@@ -2447,6 +2492,13 @@ def build_invite_email(to_email: str, invite_url: str, inviter_name: str, invite
     """The Resend payload for an invitation — built apart from the sending so
     the words a co-parent reads can be tested without a network."""
     safe_app_name = html.escape(APP_NAME)
+    # The inviter typed their own name and the relationship: both go to an
+    # inbox that did not ask for this mail, so neither may carry a link or a
+    # paragraph (small points after the review, 2026-12-06).
+    inviter_name = mail_greeting_name(inviter_name)
+    inviter_name = "" if inviter_name == "there" else inviter_name
+    relationship = mail_greeting_name(relationship)
+    relationship = "" if relationship == "there" else relationship
     safe_inviter = html.escape(inviter_name or "A family member")
     safe_invite_url = html.escape(invite_url)
     safe_to = html.escape(to_email)
@@ -2960,10 +3012,43 @@ def invite_member_role(invite: Optional[dict]) -> str:
     return raw[:32] or "Parent"
 
 
+async def _is_household_parent(database, user: dict) -> bool:
+    """Whether this account is a parent of its household, by its member row.
+    A founder whose row predates user_id linkage has none; an adult account
+    that is neither a teen nor a helper is then the owner."""
+    row = await database["family_members"].find_one(
+        {"family_id": user.get("family_id"), "user_id": user.get("user_id")}, {"_id": 0, "role": 1})
+    if row is None:
+        return not (user.get("is_teen") or user.get("is_helper"))
+    return _is_parent_role(row.get("role"))
+
+
+# The words an inviter types for a parent. The role is whatever they wrote in
+# "relationship", so "Dad" or "Maman" used to make a parent an ordinary
+# member, without parent rights (small points after the review, 2026-12-06).
+PARENT_ROLES = frozenset({
+    "parent", "co-parent", "coparent", "co parent",
+    "dad", "daddy", "mum", "mummy", "mom", "mommy", "father", "mother",
+    "papa", "mama", "maman", "père", "pere", "mère", "mere",
+    "papá", "mamá", "padre", "madre", "vater", "mutter", "vati", "mutti",
+})
+
+
+# The same words as a Mongo match on member rows, for counting parents and
+# finding the founder: the count and the check must never disagree, or a
+# "Dad" lets a third parent in and cannot be removed (review of this change).
+PARENT_ROLE_QUERY = {
+    "$regex": "^\\s*(" + "|".join(
+        re.escape(w).replace("\\ ", "\\s+") for w in sorted(PARENT_ROLES)) + ")\\s*$",
+    "$options": "i",
+}
+
+
 def _is_parent_role(role: Optional[str]) -> bool:
-    """A parent-level adult: the founder and any co-parent. Everyone else —
-    a child, or a grandparent/nanny invited as a family member — is not."""
-    return str(role or "").strip().lower() in ("parent", "co-parent")
+    """A parent-level adult: the founder, any co-parent, or someone invited
+    as Dad, Mum and the like. Everyone else — a child, or a grandparent/nanny
+    invited as a family member — is not."""
+    return " ".join(str(role or "").split()).lower() in PARENT_ROLES
 
 
 # The standings a household row can hold, and the ONE place that decides which.
@@ -3012,10 +3097,35 @@ async def _member_for_user(database: Any, family_id: str, user: dict) -> dict:
     return row or {}
 
 
+async def _is_earliest_adult(database: Any, family_id: str, user_id: str) -> bool:
+    """May an account with no member row here be this household's founder?
+
+    Only the household's first adult account (not a teen, not a helper), and
+    only one that did not come in through an invitation. Account age alone was
+    not enough: somebody invited with an account older than the founder's read
+    as the founder (review of the fix, 2026-12-06). An owner whose own row was
+    never written is a real production shape, so "no row" still works for them.
+    """
+    joined_by_invite = await database["family_invites"].find_one(
+        {"family_id": family_id, "accepted_by_user_id": user_id}, {"_id": 0, "invite_id": 1})
+    if joined_by_invite:
+        return False
+    earliest = None
+    async for row in database["users"].find(
+            {"family_id": family_id}, {"_id": 0, "user_id": 1, "created_at": 1,
+                                        "is_teen": 1, "is_helper": 1}):
+        if row.get("is_teen") or row.get("is_helper"):
+            continue
+        key = (_coerce_dt(row.get("created_at")) or _OLDEST_DT, row.get("user_id") or "")
+        if earliest is None or key < earliest[0]:
+            earliest = (key, row.get("user_id"))
+    return bool(earliest) and earliest[1] == user_id
+
+
 async def _count_parents(database: Any, family_id: str) -> int:
     return await database["family_members"].count_documents(
         {"family_id": family_id,
-         "role": {"$regex": "^(parent|co-parent)$", "$options": "i"}})
+         "role": PARENT_ROLE_QUERY})
 
 
 MAX_PARENTS = 2  # one parent, one co-parent — the rest are family members with roles.
@@ -3083,6 +3193,17 @@ async def join_household(database: Any, user: dict, target_family_id: str,
             log.error("could not undo a failed household join for %s: %s",
                       user.get("user_id"), exc)
         raise
+    # Somebody joining a household that already exists is not setting one up:
+    # the first-run setup (children, sample jobs, the week's shopping) belongs
+    # to whoever made it, and a co-parent walked through it would seed a
+    # second set of everything into a shared household (full review,
+    # 2026-12-06; Roland: "Skip setup for joiners").
+    if user.get("onboarding_completed") is False:
+        await database["users"].update_one(
+            {"user_id": user["user_id"]},
+            {"$set": {"onboarding_completed": True, "onboarding_completed_at": utcnow(),
+                      "onboarding_skipped_as_joiner": True}})
+        user["onboarding_completed"] = True
 
 
 async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str,
@@ -3139,14 +3260,15 @@ async def add_user_to_family_if_needed(database: Any, user: dict, family_id: str
             await _turns_without_member(database, family_id, old,
                                         replacement=replacement_member_id)
 
+    # An account with no email must never match a row by its empty email:
+    # two such sign-ins then shared one member row, and the second, with no
+    # row of its own, read as the household's owner (security re-check,
+    # 2026-12-06).
+    match_any: List[dict] = [{"user_id": user["user_id"]}]
+    if (user.get("email") or "").strip():
+        match_any.append({"email": user["email"]})
     existing = await database["family_members"].find_one(
-        {
-            "family_id": family_id,
-            "$or": [
-                {"user_id": user["user_id"]},
-                {"email": user.get("email", "")},
-            ],
-        },
+        {"family_id": family_id, "$or": match_any},
         {"_id": 0},
     )
     if existing:
@@ -3910,7 +4032,9 @@ async def resolve_member_user_id(database, family_id: str, name: str) -> Optiona
         return None
     cursor = database["family_members"].find({"family_id": family_id}, {"_id": 0})
     async for member in cursor:
-        if (member.get("name") or "").strip().lower() == wanted:
+        # Only a grown-up with a login: a child of the same name listed first
+        # used to answer None and the assignee was never told.
+        if member.get("user_id") and (member.get("name") or "").strip().lower() == wanted:
             return member.get("user_id")
     return None
 
@@ -3932,6 +4056,8 @@ async def notify_assignment(database, actor: dict, card: dict, assignee_name: st
             return
         target_id = await resolve_member_user_id(database, card["family_id"], assignee_name)
         if not target_id or target_id == actor.get("user_id"):
+            return
+        if not _card_visible_to(card, target_id):
             return
         target = await database["users"].find_one({"user_id": target_id}, {"_id": 0})
         lang = (target or {}).get("language") or "en"
@@ -3997,6 +4123,9 @@ async def notify_completion(database, actor: dict, card: dict) -> None:
         title = (card.get("title") or "").strip()
         who = actor.get("name") or "Someone"
         for account in await _other_parents(database, card["family_id"], actor.get("user_id")):
+            # A task shared with chosen people names its title only to them.
+            if not _card_visible_to(card, account["user_id"]):
+                continue
             L = await _push_lang(database, account["user_id"])
             await send_push_to_user(
                 database, account["user_id"],
@@ -4054,6 +4183,10 @@ async def send_new_card_alert(family_id: str, card: dict, created_by_user_id: Op
         uid = account.get("user_id")
         if not uid or uid in skip:
             continue
+        # The title goes on a lock screen: only to someone who may open the
+        # card (a job handed to one person is the parents' and theirs).
+        if not _card_visible_to(card, uid):
+            continue
         await send_push_to_user(
             database, uid,
             "New Ahenora card",
@@ -4065,7 +4198,8 @@ async def send_new_card_alert(family_id: str, card: dict, created_by_user_id: Op
 
 async def send_coparent_alert(family_id: str, title: str, body: str, data_type: str,
                               created_by_user_id: Optional[str] = None,
-                              member_id: Optional[str] = None):
+                              member_id: Optional[str] = None,
+                              card: Optional[dict] = None):
     """Notify the OTHER family members when a co-parent does something worth
     seeing (a note, an announcement, …) — the two-sided pull that makes a shared
     household app worth opening daily. Respects each user's household-alert
@@ -4083,6 +4217,13 @@ async def send_coparent_alert(family_id: str, title: str, body: str, data_type: 
     for account in await _family_accounts(database, family_id):
         uid = account.get("user_id")
         if not uid or (created_by_user_id and uid == created_by_user_id):
+            continue
+        # About a card: only to people who may open it. A child's chore that
+        # is the parents' business is not a helper's lock-screen news. The
+        # parents always hear: they are the ones asked to approve, including
+        # for a teen's own private task.
+        if (card is not None and not _card_visible_to(card, uid)
+                and not _is_parent_role(account.get("role"))):
             continue
         await send_push_to_user(
             database, uid,
@@ -6368,7 +6509,7 @@ async def invite_route_stats(user=Depends(require_user)):
     old app builds still call them. These counts are what turns "probably
     nobody uses this one" into something a later session can act on.
     """
-    if not is_admin_email(user.get("email", "")):
+    if not is_admin_user(user):
         raise HTTPException(status_code=403, detail="Admins only")
     database = get_db()
     rows = []
@@ -6511,6 +6652,7 @@ async def send_account_deleted_email(to_email: str, name: str) -> dict:
     """A receipt for a deletion — sent best-effort, never blocking the delete."""
     if not RESEND_API_KEY or not INVITE_FROM_EMAIL or not to_email:
         return {"sent": False}
+    name = mail_greeting_name(name)
     safe_app = html.escape(APP_NAME)
     safe_name = html.escape(name or "there")
     subject = f"Your {APP_NAME} account has been deleted"
@@ -6581,6 +6723,7 @@ async def send_password_reset_email(to_email: str, name: str, code: str) -> dict
     the caller whether the account exists, so the endpoint ignores the result."""
     if not RESEND_API_KEY or not INVITE_FROM_EMAIL or not to_email:
         return {"sent": False}
+    name = mail_greeting_name(name)
     safe_app = html.escape(APP_NAME)
     safe_name = html.escape(name or "there")
     safe_code = html.escape(code)
@@ -6638,10 +6781,35 @@ def email_confirmed(user: dict) -> bool:
     return flag is None and bool(user.get("google_sub") or user.get("apple_sub"))
 
 
+# Anything that could be read as a link, an address or a number to call: a
+# scheme, "www", an @, a dot glued to letters ("evil.dev", "evil[.]com") or
+# spaced on both sides ("evil . com"), a run of digits, or a currency sign.
+# "Mr. Smith" and "Ama B." stay: a dot followed by a space is punctuation.
+_MAIL_NAME_LINKISH = re.compile(
+    r"(://|www|@|[A-Za-z0-9](\.|\[\.\]|\(\.\))[A-Za-z]{2,}|[A-Za-z0-9]\s+\.\s*[A-Za-z]{2,}"
+    r"|\d[\d\s().+-]{5,}\d|[$€£])", re.I)
+
+
+def mail_greeting_name(name: Optional[str]) -> str:
+    """The name to greet somebody with in a mail they may not have asked for.
+
+    Whoever signs up types this name, and the confirmation mail goes to the
+    address they typed, which may be a stranger's: our own sender then carried
+    the stranger's sentence, link included, into that inbox (full review,
+    2026-12-06). One line, at most 40 characters, and nothing that reads as a
+    link or an address; otherwise the mail just says "there".
+    """
+    clean = " ".join(str(name or "").split())[:40].strip()
+    if not clean or _MAIL_NAME_LINKISH.search(clean):
+        return "there"
+    return clean
+
+
 async def send_email_confirmation_email(to_email: str, name: str, code: str) -> dict:
     """The one-time code that proves a new account owns its address."""
     if not RESEND_API_KEY or not INVITE_FROM_EMAIL or not to_email:
         return {"sent": False}
+    name = mail_greeting_name(name)
     safe_app = html.escape(APP_NAME)
     safe_name = html.escape(name or "there")
     safe_code = html.escape(code)
@@ -6712,7 +6880,80 @@ async def claim_account_for_provider(database, existing: dict, provider_fields: 
         log.info("unconfirmed password account claimed by provider sign-in: %s", existing["user_id"])
     claimed = {k: v for k, v in existing.items() if k not in unsets}
     claimed.update(sets)
+    # Only an account made since sign-up codes exist and never confirmed
+    # (flag explicitly False). An older password account has no flag at all:
+    # that is a real parent signing in with Google for the first time, and
+    # moving them would split their own family (review of the fix).
+    if squatted and existing.get("email_verified") is False:
+        claimed = await _out_of_squatters_household(database, claimed)
     return claimed
+
+
+async def _provider_email_update(database, user: dict, email: str, verified: bool) -> dict:
+    """What a returning Google or Apple sign-in may change about the address.
+
+    Every sign-in used to copy the token's address onto the account, verified
+    or not and whoever else held it: an address the provider had not vouched
+    for could replace a confirmed one (and with it who invitations and resets
+    reach), and two accounts could end up sharing one address (full review,
+    2026-12-06). Now the address changes only when the provider vouches for the
+    new one and no other account has it; then it counts as confirmed.
+    """
+    if not email or not verified:
+        return {}
+    current = (user.get("email") or "").strip().lower()
+    if email == current:
+        return {}
+    taken = await database["users"].find_one(
+        {"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"},
+         "user_id": {"$ne": user["user_id"]}}, {"_id": 0, "user_id": 1})
+    if taken:
+        return {}
+    return {"email": email, "email_verified": True}
+
+
+async def _out_of_squatters_household(database, user: dict) -> dict:
+    """A claimed account that shares a household with other people leaves it.
+
+    Whoever squatted the address could have used it to join their own
+    household, so the real owner's first Google or Apple sign-in landed among
+    strangers who could read everything they then added (full review,
+    2026-12-06). The owner never chose that household: they start in a fresh
+    one of their own, and their row in the old one goes. An account alone in
+    its household keeps it: nobody else can see into it.
+    """
+    old_family_id = user.get("family_id")
+    if not old_family_id:
+        return user
+    others = await database["users"].find_one(
+        {"family_id": old_family_id, "user_id": {"$ne": user["user_id"]}}, {"_id": 0, "user_id": 1})
+    if not others:
+        return user
+    # The household this account founded is its own: others there were
+    # invited by it. Only a household it was brought INTO is left.
+    founder = None
+    async for row in database["family_members"].find(
+            {"family_id": old_family_id,
+             "role": PARENT_ROLE_QUERY}, {"_id": 0}):
+        key = _coerce_dt(row.get("created_at")) or _OLDEST_DT
+        if founder is None or key < founder[0]:
+            founder = (key, row)
+    if founder and founder[1].get("user_id") == user["user_id"]:
+        return user
+    await _remove_member_rows(database, old_family_id, user["user_id"])
+    fresh = new_id("family")
+    await _seed_new_family(database, user, fresh, user.get("email") or "", user.get("name") or "",
+                           user.get("picture"))
+    await database["users"].update_one(
+        {"user_id": user["user_id"]},
+        # A fresh household of their own gets the first-run setup.
+        {"$set": {"family_id": fresh, "onboarding_completed": False},
+         "$unset": {"is_helper": "", "is_teen": "", "onboarding_skipped_as_joiner": ""}})
+    log.info("claimed account moved out of a shared household: %s", user["user_id"])
+    moved = {k: v for k, v in user.items() if k not in ("is_helper", "is_teen")}
+    moved["family_id"] = fresh
+    moved["onboarding_completed"] = False
+    return moved
 
 
 async def start_email_confirmation(database, user: dict) -> dict:
@@ -6983,6 +7224,13 @@ async def delete_account(payload: DeleteAccountIn, user=Depends(require_user)):
       - Someone else has an account too (a co-parent) → only you leave. The
         household and its shared data continue under them; the founder role
         recomputes to the next-earliest parent on its own.
+
+    Only an ADULT account keeps a household going (review of 2026-12-06,
+    Roland's call: "Delete the household"). A teen or a helper cannot run one:
+    left behind, they held a household with no parent, its children's data and
+    a card subscription nobody could cancel, still charging. So when the last
+    parent-level account leaves, the household goes, and each teen or helper
+    login is moved to an empty household of their own and signed out.
     """
     database = get_db()
     fresh = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0}) or user
@@ -7004,10 +7252,15 @@ async def delete_account(payload: DeleteAccountIn, user=Depends(require_user)):
     # user_id linkage. Asking family_members for another user_id would miss such
     # a founder and wrongly purge the whole household when a co-parent leaves.
     other_account = None
+    left_behind = []
     if family_id:
-        other_account = await database["users"].find_one(
-            {"family_id": family_id, "user_id": {"$ne": fresh["user_id"]}},
-            {"_id": 0})
+        async for other in database["users"].find(
+                {"family_id": family_id, "user_id": {"$ne": fresh["user_id"]}}, {"_id": 0}):
+            if (other.get("is_teen") or other.get("is_helper")
+                    or str(other.get("role") or "").strip().lower() in ("teen", "child")):
+                left_behind.append(other)
+            elif other_account is None:
+                other_account = other
 
     deleted_household = False
     if family_id and other_account is None:
@@ -7022,6 +7275,8 @@ async def delete_account(payload: DeleteAccountIn, user=Depends(require_user)):
                     _stripe_cancel_now, family["stripe_subscription_id"]):
                 raise HTTPException(status_code=502, detail="card_cancel_failed")
         await _purge_family(database, family_id)
+        for other in left_behind:
+            await _move_to_own_household(database, other)
         deleted_household = True
     elif family_id:
         # A co-parent remains — take only this member out; the family stays.
@@ -7038,6 +7293,27 @@ async def delete_account(payload: DeleteAccountIn, user=Depends(require_user)):
     await send_account_deleted_email(email, fresh.get("name") or "")
 
     return {"ok": True, "deleted_household": deleted_household}
+
+
+async def _move_to_own_household(database: Any, account: dict) -> None:
+    """Give a teen or helper whose household was deleted one of their own.
+
+    Their account is theirs, not the departing parent's to delete; but the
+    household they were in is gone, and a login pointing at a household that
+    does not exist opens onto nothing. They get an empty one, set up as for any
+    new account, without the teen or helper restriction that only made sense
+    inside someone else's. Signed out everywhere, so no open session keeps a
+    view of the deleted household.
+    """
+    fresh = new_id("family")
+    await _seed_new_family(database, account, fresh, account.get("email") or "",
+                           account.get("name") or "", account.get("picture"))
+    await database["users"].update_one(
+        {"user_id": account["user_id"]},
+        {"$set": {"family_id": fresh, "onboarding_completed": False, "updated_at": utcnow()},
+         "$unset": {"is_helper": "", "is_teen": "", "role": ""}})
+    for collection in ("user_sessions", "notification_tokens"):
+        await database[collection].delete_many({"user_id": account["user_id"]})
 
 
 def _stripe_cancel_now(subscription_id: str) -> bool:
@@ -7432,16 +7708,7 @@ async def exchange_session(payload: SessionIn):
         if not invite:
             raise HTTPException(status_code=404, detail="Invite not found")
 
-        if invite.get("expires_at") and _expired(invite["expires_at"]):
-            await database["family_invites"].update_one(
-                {"invite_id": invite["invite_id"]},
-                {"$set": {"status": "expired", "updated_at": utcnow()}},
-            )
-            raise HTTPException(status_code=410, detail="Invite has expired")
-
-        if invite.get("status") == "accepted" and invite.get("accepted_by_email") != email:
-            raise HTTPException(status_code=409, detail="Invite has already been accepted")
-
+        await _check_invite_usable(database, invite, email)
         target_family_id = invite["family_id"]
 
     user = await database["users"].find_one({"google_sub": google_sub}, {"_id": 0})
@@ -7517,10 +7784,10 @@ async def exchange_session(payload: SessionIn):
                                  invite_member_role(invite), new_account=True)
     else:
         updates = {
-            "email": email,
             "name": name,
             "picture": picture,
             "updated_at": utcnow(),
+            **await _provider_email_update(database, user, email, email_verified),
         }
         old_family_id = user.get("family_id")
         if target_family_id:
@@ -7535,7 +7802,7 @@ async def exchange_session(payload: SessionIn):
         if target_family_id:
             await join_household(database, user, target_family_id,
                                  invite_member_role(invite), previous_family_id=old_family_id)
-            await _bring_children_along(database, old_family_id, target_family_id)
+            await _leave_old_household(database, user, old_family_id, target_family_id)
 
     if invite:
         await database["family_invites"].update_one(
@@ -7634,13 +7901,7 @@ async def exchange_apple_session(payload: AppleSessionIn):
             {"token": payload.invite_token}, {"_id": 0})
         if not invite:
             raise HTTPException(status_code=404, detail="Invite not found")
-        if invite.get("expires_at") and _expired(invite["expires_at"]):
-            await database["family_invites"].update_one(
-                {"invite_id": invite["invite_id"]},
-                {"$set": {"status": "expired", "updated_at": utcnow()}})
-            raise HTTPException(status_code=410, detail="Invite has expired")
-        if invite.get("status") == "accepted" and invite.get("accepted_by_email") != email:
-            raise HTTPException(status_code=409, detail="Invite has already been accepted")
+        await _check_invite_usable(database, invite, email)
         target_family_id = invite["family_id"]
 
     user = await database["users"].find_one({"apple_sub": apple_sub}, {"_id": 0})
@@ -7680,9 +7941,8 @@ async def exchange_apple_session(payload: AppleSessionIn):
                                  invite_member_role(invite), new_account=True)
     else:
         # Never blank a stored name: Apple only sends it the first time.
-        updates = {"updated_at": utcnow()}
-        if email:
-            updates["email"] = email
+        updates = {"updated_at": utcnow(),
+                   **await _provider_email_update(database, user, email, email_verified)}
         if payload.full_name and not (user.get("name") or "").strip():
             updates["name"] = payload.full_name.strip()
         old_family_id = user.get("family_id")
@@ -7693,7 +7953,7 @@ async def exchange_apple_session(payload: AppleSessionIn):
         if target_family_id:
             await join_household(database, user, target_family_id,
                                  invite_member_role(invite), previous_family_id=old_family_id)
-            await _bring_children_along(database, old_family_id, target_family_id)
+            await _leave_old_household(database, user, old_family_id, target_family_id)
 
     if invite:
         await database["family_invites"].update_one(
@@ -7765,15 +8025,97 @@ async def _resolve_invite(database, invite_token: Optional[str], email: str):
     invite = await database["family_invites"].find_one({"token": invite_token}, {"_id": 0})
     if not invite:
         raise HTTPException(status_code=404, detail="Invite not found")
+    await _check_invite_usable(database, invite, email)
+    return invite, invite["family_id"]
+
+
+INVITE_USABLE_STATUSES = ("pending", "accepted")
+
+
+async def _check_invite_usable(database, invite: dict, email: str) -> None:
+    """Refuse an invitation that can no longer bring anyone in.
+
+    One rule for every way an invitation is used (email sign-in and sign-up,
+    Google, Apple, the signed-in accept). It used to refuse only an expired
+    invitation or one accepted by a different address, so a co-parent removed
+    from the household (their invitation set to "removed") could sign in again
+    with the same link, valid for 60 days, and be back in as a parent (full
+    review, 2026-12-06). Only a pending invitation, or the one this same
+    address already accepted, can be used.
+    """
     if invite.get("expires_at") and _expired(invite["expires_at"]):
         await database["family_invites"].update_one(
             {"invite_id": invite["invite_id"]},
             {"$set": {"status": "expired", "updated_at": utcnow()}},
         )
         raise HTTPException(status_code=410, detail="Invite has expired")
-    if invite.get("status") == "accepted" and invite.get("accepted_by_email") != email:
+    status = invite.get("status") or "pending"
+    if status not in INVITE_USABLE_STATUSES:
+        raise HTTPException(status_code=410, detail="This invitation is no longer valid")
+    # The same address, and a real one: two sign-ins without an address
+    # (an Apple account hiding it) are not "the same person".
+    if status == "accepted" and (not email or (invite.get("accepted_by_email") or "") != email):
         raise HTTPException(status_code=409, detail="Invite has already been accepted")
-    return invite, invite["family_id"]
+
+
+async def _leave_old_household(database, user: dict, old_family_id: Optional[str],
+                               new_family_id: str) -> None:
+    """What joining another household does to the one being left.
+
+    The children's profiles follow only when the person leaving was a parent
+    there and no other adult account stays behind (Roland, 2026-12-06: "move
+    only if last adult"). Before, ANY joiner took every child along: a dad
+    accepting his mother's invitation emptied the household his partner still
+    lived in, and a nanny or grandparent did the same.
+
+    The leaver's own member row in the old household is removed too. Left in
+    place, it still listed them there, and removing that stale row later moved
+    their account out of the household they had joined.
+    """
+    if not old_family_id or old_family_id == new_family_id:
+        return
+    # Resolved like the removal route does: a founder's row can predate user_id.
+    old_row = await _member_for_user(database, old_family_id, user)
+    was_parent = _is_parent_role(old_row.get("role"))
+    # Another adult who stays: a co-parent. A teen or a helper (nanny,
+    # grandparent) is not who the children live with.
+    others = 0
+    async for other in database["users"].find(
+            {"family_id": old_family_id, "user_id": {"$ne": user["user_id"]}},
+            {"_id": 0, "is_teen": 1, "is_helper": 1}):
+        if not other.get("is_teen") and not other.get("is_helper"):
+            others += 1
+    if was_parent and others == 0:
+        await _bring_children_along(database, old_family_id, new_family_id)
+    await _remove_member_rows(database, old_family_id, user["user_id"], old_row.get("member_id"))
+    # The invitation that brought them into the household they are leaving is
+    # spent: kept "accepted", it let them sign back in there with the old link
+    # and be a parent again without anyone asking (review of the fix).
+    await database["family_invites"].update_many(
+        {"family_id": old_family_id, "accepted_by_user_id": user["user_id"], "status": "accepted"},
+        {"$set": {"status": "left", "updated_at": utcnow()}})
+
+
+async def _remove_member_rows(database, family_id: str, user_id: str,
+                              member_id: Optional[str] = None) -> None:
+    """Delete an account's member row(s) in one household, rotations first.
+
+    By user_id, plus one row by member_id (a founder's row can predate
+    user_id). Every "whose turn?" rotation loses them before the rows go,
+    as every path that removes a member must do.
+    """
+    ids = set()
+    async for row in database["family_members"].find(
+            {"family_id": family_id, "user_id": user_id}, {"_id": 0, "member_id": 1}):
+        if row.get("member_id"):
+            ids.add(row["member_id"])
+    if member_id:
+        ids.add(member_id)
+    for mid in ids:
+        await _turns_without_member(database, family_id, mid)
+    await database["family_members"].delete_many({"family_id": family_id, "user_id": user_id})
+    if member_id:
+        await database["family_members"].delete_one({"family_id": family_id, "member_id": member_id})
 
 
 async def _bring_children_along(database, old_family_id: Optional[str], new_family_id: str):
@@ -7847,7 +8189,7 @@ async def _accept_invite_for_user(database, user: dict, invite: Optional[dict], 
         user = await database["users"].find_one({"user_id": user["user_id"]}, {"_id": 0})
         await join_household(database, user, target_family_id,
                              invite_member_role(invite), previous_family_id=old_family_id)
-        await _bring_children_along(database, old_family_id, target_family_id)
+        await _leave_old_household(database, user, old_family_id, target_family_id)
         await log_activity(database, {"family_id": target_family_id,
                                       "user_id": user["user_id"],
                                       "name": user.get("name")},
@@ -7973,11 +8315,28 @@ class ConfirmEmailIn(BaseModel):
     code: Optional[str] = None
 
 
+class SendCodeIn(BaseModel):
+    # Sent by the app on its own when the card first shows, not by a tap.
+    auto: Optional[bool] = None
+
+
 @app.post("/api/auth/email/send-code")
-async def send_email_confirmation_code(user=Depends(require_user), database=Depends(get_db)):
+async def send_email_confirmation_code(body: Optional[SendCodeIn] = None,
+                                       user=Depends(require_user), database=Depends(get_db)):
     """Mail (or re-mail) the confirmation code to the signed-in account."""
     if email_confirmed(user):
         return {"ok": True, "already_confirmed": True}
+    # The app sends a code by itself each time it opens on an older account.
+    # Each send replaced the code, so the one waiting in the inbox stopped
+    # working the moment the app was opened again to type it (full review,
+    # 2026-12-06). An automatic send leaves a code that is still valid alone;
+    # only a tap on "send again" replaces it.
+    if body is not None and body.auto:
+        expires = _coerce_dt(user.get("email_code_expires_at"))
+        if (user.get("email_code_hash") and expires is not None and expires > utcnow()
+                and int(user.get("email_code_attempts") or 0) < EMAIL_CONFIRM_MAX_ATTEMPTS):
+            return {"ok": True, "sent": False, "kept": True,
+                    "email_configured": bool(RESEND_API_KEY and INVITE_FROM_EMAIL)}
     identity = f"email-code-send:{user['user_id']}"
     if _auth_locked(identity):
         raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
@@ -7988,6 +8347,21 @@ async def send_email_confirmation_code(user=Depends(require_user), database=Depe
     # was not sent.
     return {"ok": True, "sent": bool(isinstance(result, dict) and result.get("sent")),
             "email_configured": bool(RESEND_API_KEY and INVITE_FROM_EMAIL)}
+
+
+async def _claim_code_attempt(collection, query: dict, field: str, limit: int) -> bool:
+    """Spend one of a code's attempts BEFORE the code is compared.
+
+    Counting only after a wrong answer let many guesses sent at once all be
+    checked against the same "0 attempts so far": the review of 2026-12-06
+    ran 60 simultaneous guesses at a code allowed 5 and the right one got
+    through. The claim is one conditional write, so of any number of guesses
+    in flight at most `limit` are ever compared. False: none left.
+    """
+    claimed = await collection.update_one(
+        {**query, "$or": [{field: {"$exists": False}}, {field: {"$lt": limit}}]},
+        {"$inc": {field: 1}})
+    return bool(getattr(claimed, "modified_count", 0))
 
 
 @app.post("/api/auth/email/confirm")
@@ -8006,11 +8380,14 @@ async def confirm_email_code(payload: ConfirmEmailIn, user=Depends(require_user)
     if not row.get("email_code_hash") or not code or expires is None or expires < utcnow():
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad)
-    if int(row.get("email_code_attempts", 0)) >= EMAIL_CONFIRM_MAX_ATTEMPTS:
+    # Tied to the code read above: a new code sent in between has its own
+    # attempts, which a guess at the old one must not spend.
+    if not await _claim_code_attempt(database["users"],
+                                     {"user_id": user["user_id"], "email_code_hash": row["email_code_hash"]},
+                                     "email_code_attempts", EMAIL_CONFIRM_MAX_ATTEMPTS):
+        _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad)
     if not secrets.compare_digest(row["email_code_hash"], sha256(code)):
-        await database["users"].update_one(
-            {"user_id": user["user_id"]}, {"$inc": {"email_code_attempts": 1}})
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad)
     await database["users"].update_one(
@@ -8198,7 +8575,9 @@ async def export_my_data(include_files: bool = False, user=Depends(require_user)
 
     members = [public_member(m) async for m in database["family_members"].find(
         {"family_id": fid}, {"_id": 0})] if fid else []
-    my_member = next((m for m in members if m.get("has_account") and m.get("name") == fresh.get("name")), None)
+    my_member = next((m for m in members if m.get("user_id") == fresh.get("user_id")), None) \
+        or next((m for m in members if m.get("has_account") and not m.get("user_id")
+                 and m.get("name") == fresh.get("name")), None)
 
     cards = []
     if fid:
@@ -8341,11 +8720,12 @@ async def reset_password(payload: ResetPasswordIn):
     if not record or not code or expires is None or expires < utcnow():
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad_code)
-    if int(record.get("attempts", 0)) >= PASSWORD_RESET_MAX_ATTEMPTS:
+    if not await _claim_code_attempt(database["password_resets"],
+                                     {"user_id": record["user_id"], "code_hash": record.get("code_hash", "")},
+                                     "attempts", PASSWORD_RESET_MAX_ATTEMPTS):
+        _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad_code)
     if not secrets.compare_digest(record.get("code_hash", ""), sha256(code)):
-        await database["password_resets"].update_one(
-            {"user_id": record["user_id"]}, {"$inc": {"attempts": 1}})
         _auth_record_fail(identity)
         raise HTTPException(status_code=400, detail=bad_code)
 
@@ -8487,7 +8867,7 @@ async def _link_members_to_accounts(database: Any, family_id: str, members: list
 
 
 def _is_adult_role(role) -> bool:
-    return str(role or "").strip().lower() in ("parent", "co-parent", "helper")
+    return _is_parent_role(role) or str(role or "").strip().lower() == "helper"
 
 
 @app.get("/api/family/members")
@@ -8756,7 +9136,7 @@ async def delete_family_member(member_id: str, user=Depends(require_full_member)
         # later co-parent and strip the real owner's protection.
         parent_rows = [m async for m in database["family_members"].find(
             {"family_id": family_id,
-             "role": {"$regex": "^(parent|co-parent)$", "$options": "i"}}, {"_id": 0})]
+             "role": PARENT_ROLE_QUERY}, {"_id": 0})]
         founder = min(parent_rows,
                       key=lambda m: (_coerce_dt(m.get("created_at")) or _OLDEST_DT),
                       default=None)
@@ -8774,8 +9154,22 @@ async def delete_family_member(member_id: str, user=Depends(require_full_member)
         # parents. join_household now makes the join all-or-nothing, and
         # _enforce_parent_limit counts a typed "Parent" invite, so the state
         # can no longer be produced.
-        requester_is_rowless_owner = not remover.get("member_id")
-        if not requester_is_rowless_owner:
+        #
+        # The security re-check of 2026-12-06 still reached that state another
+        # way (two sign-ins sharing one row through an empty email), so "no
+        # row" is no longer taken on trust: it counts as the owner only for the
+        # household's EARLIEST adult account, which an invited member never is.
+        requester_is_rowless_owner = False
+        if not remover.get("member_id"):
+            if not await _is_earliest_adult(database, family_id, user["user_id"]):
+                raise HTTPException(status_code=403, detail="Only a parent can remove a co-parent.")
+            requester_is_rowless_owner = True
+        # The founder and last-parent guards protect PARENTS. A single parent
+        # removing a helper, a nanny or a teen leaves the household's parents
+        # exactly as they were; refusing that ("A household must keep at least
+        # one parent") left them unable to remove anyone at all.
+        removing_a_parent = _is_parent_role(member.get("role"))
+        if not requester_is_rowless_owner and removing_a_parent:
             if founder and member["member_id"] == founder.get("member_id"):
                 raise HTTPException(status_code=403, detail="The household founder cannot be removed.")
             # Never leave the household with no parent at all.
@@ -8786,14 +9180,27 @@ async def delete_family_member(member_id: str, user=Depends(require_full_member)
         # deleted. A fresh, empty household means they are never left pointing
         # at one they can no longer see.
         removed = await database["users"].find_one({"user_id": member["user_id"]}, {"_id": 0})
-        if removed:
+        # Only when the account still lives HERE. A stale row (someone who has
+        # since joined another household) must not pull them out of that one.
+        if removed and removed.get("family_id") == family_id:
             new_family_id = new_id("family")
             await _seed_new_family(database, removed, new_family_id,
                                    removed.get("email", ""), removed.get("name") or "Parent",
                                    removed.get("picture"))
+            # They are the parent of their own new household, so the helper or
+            # teen restriction they had HERE goes: kept, it locked them out of
+            # every parent action in a household of their own.
             await database["users"].update_one(
                 {"user_id": removed["user_id"]},
-                {"$set": {"family_id": new_family_id, "updated_at": utcnow()}})
+                {"$set": {"family_id": new_family_id, "updated_at": utcnow()},
+                 "$unset": {"is_helper": "", "is_teen": ""}})
+            # Somebody whose setup was skipped as a joiner gets it now, in a
+            # household that is theirs to set up.
+            if removed.get("onboarding_skipped_as_joiner"):
+                await database["users"].update_one(
+                    {"user_id": removed["user_id"]},
+                    {"$set": {"onboarding_completed": False},
+                     "$unset": {"onboarding_skipped_as_joiner": ""}})
         # Any invite they accepted to get here is spent; drop stale pending ones.
         await database["family_invites"].update_many(
             {"family_id": family_id, "accepted_by_user_id": member["user_id"]},
@@ -8805,8 +9212,11 @@ async def delete_family_member(member_id: str, user=Depends(require_full_member)
         # keep receiving this household's pushes. Drop both — the next sign-in
         # re-issues a session and re-registers a token against their new,
         # empty family, so removal is a clean break in both directions.
-        await database["user_sessions"].delete_many({"user_id": member["user_id"]})
-        await database["notification_tokens"].delete_many({"user_id": member["user_id"]})
+        # Only for an account that lived HERE: a stale row's owner now lives in
+        # another household, and their sessions and tokens belong to that one.
+        if removed and removed.get("family_id") == family_id:
+            await database["user_sessions"].delete_many({"user_id": member["user_id"]})
+            await database["notification_tokens"].delete_many({"user_id": member["user_id"]})
 
     await database["family_members"].delete_one({"member_id": member_id, "family_id": family_id})
 
@@ -10020,7 +10430,10 @@ async def family_invite(payload: InviteIn, user=Depends(require_full_member)):
 
 
 @app.get("/api/family/invites")
-async def family_invites(user=Depends(require_user)):
+async def family_invites(user=Depends(require_full_member)):
+    # Not for helpers: each row carries the invitation's link, and a helper who
+    # read it could hand a stranger a way in as a co-parent (full review,
+    # 2026-12-06). Creating and withdrawing were already closed to helpers.
     database = get_db()
     rows = []
     cursor = database["family_invites"].find(
@@ -10195,11 +10608,10 @@ async def invites_for_me(
             continue
         # Seen in the app counts as opened: the join card is the invitation.
         await _mark_invite_opened(database, item)
-        # Listing is NOT seeing: the app shows only the first invitation of
-        # this list. A sighting is recorded for ONE invitation, either when
-        # it is fetched for display (family_invite_lookup) or, for a device
-        # that blocks that URL, when the app names the invitation it actually
-        # showed in the X-Seen header of this same unblocked request.
+        # Listing is NOT agreeing, and neither is showing. The one yes the
+        # inviter's "Add now" may act on is the invited person's tap on Join:
+        # the app then names that invitation in the X-Seen header of this same
+        # read request, which gets through on a phone that cannot send writes.
         if seen_token and item.get("token") == seen_token:
             await _mark_invite_seen_by(database, item, user.get("user_id"))
         inviter = await database["users"].find_one(
@@ -10229,6 +10641,10 @@ async def list_activity(limit: int = 12, user=Depends(require_user)):
     database = get_db()
     me = user["user_id"]
     rows = []
+    want = max(1, min(limit, 50))
+    # Scoped lines are filtered here rather than in the query (same reason as
+    # _card_visible_to), so read past the limit: a run of lines about a job
+    # handed to someone else must not empty this person's feed.
     cursor = database["activity"].find(
         {
             "family_id": user["family_id"],
@@ -10236,9 +10652,13 @@ async def list_activity(limit: int = 12, user=Depends(require_user)):
             "$or": [{"shared": {"$ne": False}}, {"actor_user_id": me}],
         },
         {"_id": 0},
-    ).sort("created_at", -1).limit(max(1, min(limit, 50)))
+    ).sort("created_at", -1).limit(want * 4)
     async for row in cursor:
+        if not _activity_visible_to(row, me):
+            continue
         rows.append(public_activity(row))
+        if len(rows) >= want:
+            break
     return rows
 
 
@@ -10256,7 +10676,7 @@ async def delete_activity(activity_id: str, user=Depends(require_user)):
     row = await database["activity"].find_one(
         {"activity_id": activity_id, "family_id": user["family_id"]}, {"_id": 0}
     )
-    if not row:
+    if not row or (row.get("shared", True) is not False and not _activity_visible_to(row, me)):
         raise HTTPException(status_code=404, detail="Not found")
     if row.get("shared", True) is False:
         # Private: only the actor ever saw it, and only the actor may remove it.
@@ -10290,6 +10710,8 @@ async def list_hidden_activity(user=Depends(require_user)):
         {"_id": 0},
     ).sort("created_at", -1).limit(50)
     async for row in cursor:
+        if not _activity_visible_to(row, me) or await _a_surprise_for(database, row, me):
+            continue
         rows.append(public_activity(row))
     return rows
 
@@ -10299,6 +10721,12 @@ async def unhide_activity(activity_id: str, user=Depends(require_user)):
     """Put a line you hid back on your Home. Nobody else's view changes."""
     database = get_db()
     me = user["user_id"]
+    row = await database["activity"].find_one(
+        {"activity_id": activity_id, "family_id": user["family_id"]}, {"_id": 0})
+    # The same lines the hidden list shows: one since made private to others
+    # was answered "ok" and still never came back.
+    if not row or not _activity_visible_to(row, me) or await _a_surprise_for(database, row, me):
+        raise HTTPException(status_code=404, detail="Not found")
     result = await database["activity"].update_one(
         {"activity_id": activity_id, "family_id": user["family_id"], "hidden_by": me},
         {"$pull": {"hidden_by": me}},
@@ -10768,6 +11196,7 @@ async def teen_finish_task(card_id: str, teen=Depends(require_teen)):
             "teen_approval",
             created_by_user_id=user["user_id"],
             member_id=(teen_row or {}).get("member_id"),
+            card=card,
         )
     except Exception as e:
         log.warning("teen approval alert failed: %s", e)
@@ -10787,8 +11216,14 @@ async def teen_approvals(user=Depends(require_user)):
     """Tasks a teen finished that are waiting for a parent to award the star."""
     database = get_db()
     rows = []
+    parent = await _is_household_parent(database, user)
     async for card in database["cards"].find(
         {"family_id": user["family_id"], "teen_star_status": "pending"}, {"_id": 0}):
+        # The parents answer every one; anyone else only for a task they may
+        # open (review of PR 828: a helper read the titles of the parents'
+        # tasks here, whatever the feed and the pushes held back).
+        if not parent and not _card_visible_to(card, user["user_id"]):
+            continue
         rows.append({
             "card_id": card["card_id"],
             "title": card.get("title") or "",
@@ -10809,6 +11244,9 @@ async def teen_approvals(user=Depends(require_user)):
             "title": chore.get("title") or "",
             "teen_name": chore.get("kid_claim_name") or "",
             "who": chore.get("kid_claim_name") or "",
+            # What the job is worth, so the approval offers that value: a chore
+            # set at 4 stars could only be approved for 1, 3 or 5.
+            "stars": int(chore.get("star_reward", 3) or 0),
             "completed_at": iso(chore.get("kid_claim_at")),
         })
     rows.sort(key=lambda r: (r["completed_at"] is None, r["completed_at"] or ""), reverse=True)
@@ -10822,6 +11260,11 @@ async def resolve_teen_approval(card_id: str, payload: TeenApprovalIn, user=Depe
     if card_id.startswith(JOB_APPROVAL_PREFIX):
         return await _resolve_kid_job(database, card_id[len(JOB_APPROVAL_PREFIX):], payload, user)
     new_status = "approved" if payload.approve else "declined"
+    if not await _is_household_parent(database, user):
+        seen = await database["cards"].find_one(
+            {"card_id": card_id, "family_id": user["family_id"]}, {"_id": 0})
+        if not seen or not _card_visible_to(seen, user["user_id"]):
+            raise HTTPException(status_code=404, detail="Nothing to approve")
     # Claim the pending card atomically: the status flip IS the guard, so two
     # near-simultaneous taps can't both award the star (only the first matches).
     claim = await database["cards"].update_one(
@@ -11714,7 +12157,9 @@ async def kid_finish_chore(card_id: str, child=Depends(require_child)):
     already = claim.matched_count == 0
     await log_activity(database, {"family_id": child["family_id"], "user_id": None,
                                   "name": member.get("name") or ""},
-                       "task_done", card.get("title", ""))
+                       "task_done", card.get("title", ""),
+                       shared=card.get("shared") is not False, ref=card_id,
+                       visible_to=card.get("visible_to"))
     # Tell the parents a star is waiting on them. Without this the child ticks a
     # chore and it sits in a list nobody knows to open — which for a child is
     # indistinguishable from the tick not working.
@@ -11728,6 +12173,7 @@ async def kid_finish_chore(card_id: str, child=Depends(require_child)):
                 (f"“{title}” — approve their stars?" if title else "Approve their stars?"),
                 "teen_approval",
                 member_id=member.get("member_id"),
+                card=card,
             )
         except Exception as e:
             log.warning("kid approval alert failed: %s", e)
@@ -11877,6 +12323,10 @@ async def search_everything(q: str = Query(default=""), user=Depends(require_use
         ],
     }, {"_id": 0}).sort("created_at", -1)
     async for row in cursor:
+        # The query is the broad cut; a task handed to someone else is scoped
+        # to the parents and that person, which only this predicate knows.
+        if not _card_visible_to(row, user["user_id"]):
+            continue
         if matches(row.get("title"), row.get("description"), row.get("assignee")):
             hits.append(_search_hit(
                 (row.get("type") or "TASK").lower(),
@@ -11887,16 +12337,19 @@ async def search_everything(q: str = Query(default=""), user=Depends(require_use
                 row.get("status") or "",
             ))
 
-    # Documents — never widen what the vault itself would show.
-    async for row in database["vault"].find({"family_id": user["family_id"]}, {"_id": 0}).sort("created_at", -1):
-        if not _may_see_vault_doc(row, user):
-            continue
-        if matches(row.get("title"), row.get("category"), row.get("file_name")):
-            hits.append(_search_hit(
-                "document", row["doc_id"], row.get("title") or "",
-                row.get("category") or "", iso(row.get("created_at")) or "",
-                row.get("visibility") or "shared",
-            ))
+    # Documents — never widen what the vault itself would show. A helper
+    # cannot open the vault at all (require_full_member), so its titles are
+    # not theirs to find here either.
+    if not user.get("is_helper"):
+        async for row in database["vault"].find({"family_id": user["family_id"]}, {"_id": 0}).sort("created_at", -1):
+            if not _may_see_vault_doc(row, user):
+                continue
+            if matches(row.get("title"), row.get("category"), row.get("file_name")):
+                hits.append(_search_hit(
+                    "document", row["doc_id"], row.get("title") or "",
+                    row.get("category") or "", iso(row.get("created_at")) or "",
+                    row.get("visibility") or "shared",
+                ))
 
     async for row in database["shopping_list"].find({"family_id": user["family_id"]}, {"_id": 0}):
         if matches(row.get("name"), row.get("category")):
@@ -11959,7 +12412,7 @@ async def delete_family_invite(invite_id: str, user=Depends(require_full_member)
 
 
 @app.post("/api/family/invites/{invite_id}/complete")
-async def complete_family_invite(invite_id: str, user=Depends(require_user)):
+async def complete_family_invite(invite_id: str, user=Depends(require_full_member)):
     """The inviter finishes the join from THEIR device.
 
     Field saga: the invitee's iPhone killed every write-shaped request no
@@ -11999,6 +12452,14 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
         )
     if invitee.get("family_id") == user["family_id"]:
         raise HTTPException(status_code=409, detail="They are already in your household")
+    # A teen or helper invitation turns an account into a restricted one. That
+    # is never done to somebody else's existing account from the inviter's
+    # phone: they accept it themselves (full review, 2026-12-06).
+    if invite_member_role(invite) in ("teen", "helper"):
+        raise HTTPException(
+            status_code=409,
+            detail="They need to accept this invitation in their own app.",
+        )
     # An account that has not proven it owns this address is not "them".
     if not email_confirmed(invitee):
         raise HTTPException(
@@ -12018,8 +12479,8 @@ async def complete_family_invite(invite_id: str, user=Depends(require_user)):
     if invite.get("seen_by_user_id") != invitee.get("user_id"):
         raise HTTPException(
             status_code=409,
-            detail="They have not seen the invitation in their app yet. "
-                   "Ask them to open Ahenora, then try again.",
+            detail="They have not said yes in their app yet. "
+                   "Ask them to open Ahenora and tap Join, then try again.",
         )
     fresh, joined = await _accept_invite_for_user(
         database, invitee, invite, user["family_id"]
@@ -12065,7 +12526,10 @@ async def family_invite_lookup(token: str, authorization: str = Header(default="
                 "expires_at": None, "handover": None, "household": None}
 
     await _mark_invite_opened(database, invite)
-    await _note_invite_seen_by_session(database, invite, authorization)
+    # Showing the card is not a yes: "Add now" waits for the invited person's
+    # own tap on Join, which the app reports with X-Seen on the invitation
+    # list (full review, 2026-12-06: a card merely displayed let the inviter
+    # pull the account in).
 
     # What is waiting on the other side of the link. An invitation that shows
     # only who sent it asks somebody to sign up for an unknown; showing the
@@ -12129,27 +12593,6 @@ async def _mark_invite_opened(database, invite: dict) -> None:
         {"invite_id": invite["invite_id"], "opened_at": None},
         {"$set": {"opened_at": now}})
     invite["opened_at"] = now
-
-
-async def _note_invite_seen_by_session(database, invite: dict, authorization) -> None:
-    """Stamp "seen" when the invited person's own signed-in app fetches this
-    invitation to show it. A link opened with no session, or by an account
-    whose email is not the invited address, never stamps anything. Read-only
-    session check: it neither renews the session nor counts as activity."""
-    if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
-        return
-    token = authorization.replace("Bearer ", "", 1).strip()
-    session = await database["user_sessions"].find_one(
-        {"token_hash": sha256(token), "expires_at": {"$gt": utcnow()}}, {"_id": 0})
-    if not session or session.get("kind") == "child":
-        return
-    user = await database["users"].find_one({"user_id": session["user_id"]}, {"_id": 0})
-    if not user or user.get("is_teen") or not email_confirmed(user):
-        return
-    invited = (invite.get("email") or "").strip().lower()
-    if not invited or (user.get("email") or "").strip().lower() != invited:
-        return
-    await _mark_invite_seen_by(database, invite, user.get("user_id"))
 
 
 async def _mark_invite_seen_by(database, invite: dict, user_id: Optional[str]) -> None:
@@ -13084,8 +13527,9 @@ async def admin_subscribers(user=Depends(require_user)):
     # the list answered a narrower question than the one being asked of it.
     admin_families = set()
     if ADMIN_EMAILS:
-        async for u in database["users"].find({}, {"_id": 0, "email": 1, "family_id": 1}):
-            if is_admin_email(u.get("email", "")) and u.get("family_id"):
+        async for u in database["users"].find(
+                {}, {"_id": 0, "email": 1, "family_id": 1, "email_verified": 1}):
+            if is_admin_user(u) and u.get("family_id"):
                 admin_families.add(u["family_id"])
 
     # And the global switch. While no paid rail is configured, EVERY household
@@ -13226,6 +13670,7 @@ async def list_assigned_to_me(user=Depends(require_user)):
     my_name = (user.get("name") or "").strip().lower()
     if not my_name:
         return []
+    me = user["user_id"]
     rows = []
     cursor = database["cards"].find({
         "family_id": user["family_id"],
@@ -13237,8 +13682,15 @@ async def list_assigned_to_me(user=Depends(require_user)):
         ],
     }, {"_id": 0})
     async for item in cursor:
-        if (item.get("assignee") or "").strip().lower() == my_name:
-            rows.append(public_card(item))
+        if (item.get("assignee") or "").strip().lower() != my_name:
+            continue
+        scoped = item.get("visible_to")
+        # A card assigned since visibility was recorded lists who may see it
+        # (the parents and the assignee's account): someone who only shares
+        # the assignee's first name is not on it, and no longer gets the job.
+        if isinstance(scoped, list) and scoped and me not in scoped:
+            continue
+        rows.append(public_card(item))
     # Anything with a date first, in date order; undated work after it.
     rows.sort(key=lambda c: (c["due_date"] is None, c["due_date"] or ""))
     return rows
@@ -13381,7 +13833,8 @@ async def create_card(payload: CardIn, user=Depends(require_user)):
     # Log it either way — creating a private item is still YOUR history, kept
     # for your own feed and marked private so a co-parent's feed never sees it.
     await log_activity(database, user, "task_created", doc.get("title", ""),
-                       shared=bool(doc.get("shared")), ref=doc["card_id"])
+                       shared=bool(doc.get("shared")), ref=doc["card_id"],
+                       visible_to=doc.get("visible_to"))
 
     # Only ping the co-parent when the item is actually shared — private items
     # are silent by design.
@@ -13401,7 +13854,8 @@ async def create_card(payload: CardIn, user=Depends(require_user)):
             log.warning("new card alert failed: %s", e)
 
     if doc.get("assignee") and doc.get("shared"):
-        await log_activity(database, user, "task_assigned", doc["title"], target=doc["assignee"])
+        await log_activity(database, user, "task_assigned", doc["title"], target=doc["assignee"],
+                           ref=doc["card_id"], visible_to=doc.get("visible_to"))
         await notify_assignment(database, user, doc, doc["assignee"])
 
     return public_card(doc)
@@ -13607,6 +14061,22 @@ async def update_card(card_id: str, payload: CardPatchIn, user=Depends(require_u
     else:
         await database["cards"].update_one({"card_id": card_id}, {"$set": changes})
     updated = await database["cards"].find_one({"card_id": card_id}, {"_id": 0})
+    if "visible_to" in changes:
+        # The feed lines about this card follow who may now see it. A card
+        # made private takes its lines with it: only their own actor sees a
+        # private line, which is the creator. Unscoped, they would be the
+        # whole household's again (review of PR 828).
+        vis = changes["visible_to"]
+        if not (updated or {}).get("shared"):
+            update = {"$set": {"shared": False}}
+        # Shared again: the lines written while it was private (shared: False)
+        # come back to everyone it is shared with, not only to their actor.
+        elif vis is not None:
+            update = {"$set": {"visible_to": vis, "shared": True}}
+        else:
+            update = {"$set": {"shared": True}, "$unset": {"visible_to": ""}}
+        await database["activity"].update_many(
+            {"family_id": card["family_id"], "ref": card_id}, update)
 
     if changes.get("status") == "DONE" and card["status"] != "DONE":
         # A private card's title must never surface in a co-parent's feed — a
@@ -13617,7 +14087,8 @@ async def update_card(card_id: str, payload: CardPatchIn, user=Depends(require_u
         # links the line to the card, so deleting the card clears the line.
         merged = {**card, **changes}
         await log_activity(database, user, "task_done", card.get("title", ""),
-                           shared=bool(merged.get("shared")), ref=card_id)
+                           shared=bool(merged.get("shared")), ref=card_id,
+                           visible_to=merged.get("visible_to"))
         # And SAY so to the other parent. The log line above is only found by
         # opening the app; a shared job getting done is news to the person
         # who was waiting on it.
@@ -13635,7 +14106,8 @@ async def update_card(card_id: str, payload: CardPatchIn, user=Depends(require_u
         # notification would only leak the title with no way to act on it.)
         if merged.get("shared"):
             await log_activity(database, user, "task_assigned",
-                               merged.get("title", ""), target=new_assignee)
+                               merged.get("title", ""), target=new_assignee,
+                               ref=card_id, visible_to=merged.get("visible_to"))
             await notify_assignment(database, user, merged, new_assignee)
 
     # When a recurring card is completed, spawn its next occurrence.
@@ -15531,7 +16003,11 @@ async def set_kids_sections(payload: KidsSectionsIn, user=Depends(require_full_m
 # Events that mean the family currently holds (or regains) Premium, and events
 # that mean access has actually ended. CANCELLATION only turns off auto-renew —
 # access continues until EXPIRATION, so it does NOT downgrade.
-RC_PREMIUM_EVENTS = {"INITIAL_PURCHASE", "RENEWAL", "UNCANCELLATION", "PRODUCT_CHANGE", "NON_RENEWING_PURCHASE"}
+RC_PREMIUM_EVENTS = {"INITIAL_PURCHASE", "RENEWAL", "UNCANCELLATION", "PRODUCT_CHANGE"}
+# A one-off store purchase. Ahenora sells monthly and yearly subscriptions
+# only, and a one-off carries no end date and is never followed by an
+# EXPIRATION: applied, it gave a paid plan that never ended. Recorded only.
+RC_ONE_OFF_EVENTS = {"NON_RENEWING_PURCHASE"}
 RC_DOWNGRADE_EVENTS = {"EXPIRATION"}
 
 # How many billing events to keep. They exist to answer "did the money reach
@@ -15744,8 +16220,9 @@ async def alert_admins_of_billing_event(database, row: dict) -> dict:
         body = "Auto-renew is off. They keep access until the term ends."
 
     async for admin in database["users"].find(
-            {"email": {"$in": sorted(ADMIN_EMAILS)}}, {"_id": 0, "user_id": 1}):
-        if not admin.get("user_id"):
+            {"email": {"$in": sorted(ADMIN_EMAILS)}},
+            {"_id": 0, "user_id": 1, "email": 1, "email_verified": 1}):
+        if not admin.get("user_id") or not is_admin_user(admin):
             continue
         reached["admins"] += 1
         await send_push_to_user(
@@ -15915,6 +16392,30 @@ async def revenuecat_webhook(payload: dict, authorization: Optional[str] = Heade
     event_type = event.get("type", "")
     app_user_id = event.get("app_user_id") or ""
 
+    if event_type == "TRANSFER":
+        # The store subscription moved to another login (a restore on a phone
+        # signed in elsewhere). The event names the ids, not app_user_id, so
+        # it used to land as "unknown" and the household kept asking the store
+        # about the old owner. Follow it to whichever new owner is ours.
+        gone_from = set(event.get("transferred_from") or [])
+        for uid in event.get("transferred_to") or []:
+            new_owner = await database["users"].find_one({"user_id": uid}, {"_id": 0})
+            if not new_owner or not new_owner.get("family_id"):
+                continue
+            fam = await database["families"].find_one(
+                {"family_id": new_owner["family_id"]}, {"_id": 0}) or {}
+            if not fam.get("rc_app_user_id") or fam.get("rc_app_user_id") in gone_from:
+                await database["families"].update_one(
+                    {"family_id": new_owner["family_id"]},
+                    {"$set": {"rc_app_user_id": uid, "rc_last_event": event_type,
+                              "rc_event_at": utcnow(), "updated_at": utcnow()}})
+            await record_billing_event(
+                database, source="revenuecat", event_type=event_type, matched=True,
+                family_id=new_owner["family_id"], app_user_id=uid,
+                product_id=event.get("product_id"), detail="subscription transferred here",
+                environment=event.get("environment"), store=event.get("store"))
+            return {"ok": True, "matched": True}
+
     user = await database["users"].find_one({"user_id": app_user_id}, {"_id": 0})
     if not user:
         # Unknown user (e.g. sandbox/anonymous id) — acknowledge so RC stops
@@ -15931,9 +16432,58 @@ async def revenuecat_webhook(payload: dict, authorization: Optional[str] = Heade
         )
         return {"ok": True, "matched": False}
 
+    family = await database["families"].find_one({"family_id": user["family_id"]}, {"_id": 0}) or {}
+    payer = family.get("rc_app_user_id")
+    if event_type in RC_ONE_OFF_EVENTS:
+        await record_billing_event(
+            database, source="revenuecat", event_type=event_type, matched=True,
+            family_id=user["family_id"], app_user_id=app_user_id,
+            product_id=event.get("product_id"),
+            detail="one-off store purchase; only subscriptions are sold, household unchanged",
+            environment=event.get("environment"), store=event.get("store"))
+        return {"ok": True, "matched": True, "applied": False}
     granted_plan, cycle = rc_plan_from_product(
         event.get("product_id"),
         rc_term_days_from_ms(event.get("purchased_at_ms"), event.get("expiration_at_ms")))
+    # The plan this event would give the household: for a store switch, the
+    # plan switched TO.
+    incoming_plan = (rc_plan_from_product(event.get("new_product_id"), None)[0]
+                     if event_type == "PRODUCT_CHANGE" and event.get("new_product_id")
+                     else granted_plan)
+    # Another adult's subscription, while the recorded payer's still runs,
+    # carries the household only when it pays for a higher plan (small points
+    # after the review, 2026-12-06). A second purchase of the same or a lower
+    # plan used to take over as payer: the first subscription's renewals were
+    # then shadowed, and when the second ran out the household went to Free
+    # while the first was still being charged. Whose subscription carries the
+    # household after an expiry is settled then, by asking the store.
+    outranks = (event_type in RC_PREMIUM_EVENTS
+                and plan_rank(incoming_plan) > plan_rank(family.get("plan")))
+    if (payer and payer != app_user_id and not outranks
+            and (await _rc_payer_still_paying(database, family)
+                 # A cancellation, billing issue or expiry on another member's
+                 # store account says nothing about the payer's subscription,
+                 # even when the payer's recorded date is late (a renewal
+                 # webhook still on its way, a grace period): it must not
+                 # rewrite which store the household pays through.
+                 or (event_type not in RC_PREMIUM_EVENTS
+                     and await _rc_payer_in_household(database, family)))):
+        # Not the household's subscription (review of 2026-12-06). A co-parent
+        # who once paid on their own store account, before joining, sends that
+        # old subscription's renewals and finally its EXPIRATION here; applied,
+        # they took over as "payer" and then put the household on Free while
+        # the real payer's subscription was live. While the recorded payer is
+        # still in the household with a subscription that has not run out,
+        # another member's subscription is recorded, not applied. Once it has
+        # run out, or they left, events apply as they always did.
+        await record_billing_event(
+            database, source="revenuecat", event_type=event_type, matched=True,
+            family_id=user["family_id"], app_user_id=app_user_id,
+            product_id=event.get("product_id"),
+            detail="another member's store subscription; household unchanged",
+            environment=event.get("environment"), store=event.get("store"))
+        return {"ok": True, "matched": True, "applied": False}
+
     changes = {
         "rc_last_event": event_type,
         "rc_product_id": event.get("product_id"),
@@ -15942,7 +16492,10 @@ async def revenuecat_webhook(payload: dict, authorization: Optional[str] = Heade
         # Whose store account the subscription lives on. A household has
         # several adults and only one of them bought; asking the store about
         # anyone else answers "nothing", which is not the same as "lapsed".
-        "rc_app_user_id": app_user_id,
+        # Set by a purchase only: a cancellation or an expiry says nothing
+        # about who pays now.
+        **({"rc_app_user_id": app_user_id}
+           if event_type in RC_PREMIUM_EVENTS or not payer else {}),
     }
     store = str(event.get("store") or "").strip().upper()
     if store in RC_STORES:
@@ -15950,7 +16503,11 @@ async def revenuecat_webhook(payload: dict, authorization: Optional[str] = Heade
         # there and never started as a second subscription somewhere else.
         changes["rc_store"] = RC_STORES[store]
     exp_ms = event.get("expiration_at_ms")
-    if exp_ms:
+    # The end date belongs to the payer's subscription. An event from somebody
+    # else (a cancellation or billing issue on another member's store account)
+    # used to overwrite it, and the date then decided whose subscription
+    # counted.
+    if exp_ms and changes.get("rc_app_user_id", payer) == app_user_id:
         try:
             changes["rc_expires_at"] = datetime.fromtimestamp(int(exp_ms) / 1000, tz=timezone.utc)
         except (ValueError, TypeError, OSError):
@@ -15964,9 +16521,17 @@ async def revenuecat_webhook(payload: dict, authorization: Optional[str] = Heade
         # The renewal is the moment a scheduled change lands; whatever was
         # pending has now either happened or been replaced by this purchase.
         changes["pending_plan"] = None
-    elif event_type in RC_DOWNGRADE_EVENTS:
-        changes["plan"] = "village"
-        changes["pending_plan"] = None
+    elif (event_type in RC_DOWNGRADE_EVENTS and not billed_by_card(family)
+          and (not payer or payer == app_user_id
+               or not await _rc_payer_in_household(database, family))):
+        # A household that has since moved to a live card subscription keeps
+        # the plan it pays for when its old store subscription runs out. And
+        # only the payer's own subscription ending ends the plan: another
+        # adult's ending used to drop it whenever the payer's recorded date
+        # had passed, even inside the store's grace period. Before Free, the
+        # other adults: one may hold a subscription of their own that runs.
+        changes.update(await _rc_other_adult_subscription(database, family, app_user_id)
+                       or {"plan": "village", "pending_plan": None})
     # Other events (CANCELLATION, BILLING_ISSUE, TRANSFER, TEST) just record state.
 
     await database["families"].update_one(
@@ -15986,6 +16551,67 @@ async def revenuecat_webhook(payload: dict, authorization: Optional[str] = Heade
         store=event.get("store"),
     )
     return {"ok": True, "matched": True}
+
+
+async def _rc_other_adult_subscription(database, family: dict, ending_user_id: str) -> dict:
+    """When the payer's store subscription ends: does another adult in the
+    household hold one of their own that still runs? Asked of RevenueCat, the
+    only party that knows. {} when nobody does, when it cannot be asked, or on
+    any error: the household then goes to Free as before, and that adult's
+    next renewal or a Plans-page reconcile puts it back."""
+    secret = os.environ.get("REVENUECAT_SECRET_KEY", "")
+    if not secret:
+        return {}
+    cursor = database["users"].find(
+        {"family_id": family.get("family_id"), "user_id": {"$ne": ending_user_id}},
+        {"_id": 0, "user_id": 1, "is_teen": 1, "is_helper": 1})
+    best = {}
+    async for other in cursor:
+        if other.get("is_teen") or other.get("is_helper"):
+            continue
+        try:
+            data = await _fetch_rc_subscriber(other["user_id"], secret)
+            subscriber = (data or {}).get("subscriber") or {}
+            active, product = rc_entitlement_state(subscriber, utcnow())
+            if not active:
+                continue
+            plan, cycle = rc_plan_from_product(
+                product, rc_term_days_for_product(subscriber, product))
+            if best and plan_rank(plan) <= plan_rank(best["plan"]):
+                continue
+            best = {"plan": plan, "billing_cycle": cycle, "pending_plan": None,
+                    "rc_app_user_id": other["user_id"], "rc_product_id": product,
+                    # Plan switches go to the store this subscription is on,
+                    # not the one the ending payer used.
+                    "rc_store": rc_store_for_product(subscriber, product),
+                    "rc_expires_at": rc_entitlement_renews_at(subscriber, utcnow())}
+        except Exception:  # noqa: BLE001 — an expiry must never fail on a lookup
+            log.warning("RC lookup of another adult failed", exc_info=True)
+            continue
+    return best
+
+
+async def _rc_payer_in_household(database, family: dict) -> bool:
+    """Whether the recorded store payer still has an account in the household.
+    A payer who left or deleted their account no longer protects the plan
+    from another member's expiry."""
+    payer = family.get("rc_app_user_id")
+    if not payer:
+        return False
+    return bool(await database["users"].find_one(
+        {"user_id": payer, "family_id": family.get("family_id")}, {"_id": 0, "user_id": 1}))
+
+
+async def _rc_payer_still_paying(database, family: dict) -> bool:
+    """Whether the household's recorded store payer is still in it, with a
+    subscription period that has not ended. Either failing, nobody else's
+    subscription is shadowed: a payer who left or deleted their account, or
+    whose subscription ran out, must not freeze the household's plan."""
+    payer = family.get("rc_app_user_id")
+    if not await _rc_payer_in_household(database, family):
+        return False
+    ends = ensure_aware_utc(family.get("rc_expires_at"))
+    return bool(ends and ends > utcnow())
 
 
 def rc_product_change(event: dict, old_plan: str, old_cycle: str, period_end) -> dict:
@@ -16135,7 +16761,14 @@ async def reconcile_billing(user: dict = Depends(require_user)):
 
     family = await get_family_doc(user["family_id"])
     changes = {"rc_reconciled_at": utcnow(), "updated_at": utcnow()}
-    if active:
+    payer = family.get("rc_app_user_id")
+    if (active and payer and payer != user["user_id"]
+            and await _rc_payer_still_paying(database, family)):
+        # A co-parent's own store subscription (often one from before they
+        # joined) must not take over from the payer whose period is still
+        # running: the webhook applies the same rule (review of PR 829).
+        pass
+    elif active:
         changes["plan"], changes["billing_cycle"] = rc_plan_from_product(
             product, rc_term_days_for_product(subscriber, product))
         changes["rc_product_id"] = product
@@ -16144,11 +16777,16 @@ async def reconcile_billing(user: dict = Depends(require_user)):
         changes["rc_last_event"] = "RECONCILE_VERIFIED"
         changes["rc_event_at"] = utcnow()
         changes["rc_app_user_id"] = user["user_id"]
+        renews = rc_entitlement_renews_at(subscriber, utcnow())
+        if renews:
+            changes["rc_expires_at"] = renews
         changes.update(reconcile_pending_change(
             family, changes["plan"], rc_entitlement_renews_at(subscriber, utcnow())))
     elif reconcile_may_downgrade(family, user["user_id"]):
-        changes["plan"] = "village"
-        changes["pending_plan"] = None
+        # Another adult's own subscription, still running, carries the
+        # household instead (same rule as the EXPIRATION webhook).
+        changes.update(await _rc_other_adult_subscription(database, family, user["user_id"])
+                       or {"plan": "village", "pending_plan": None})
 
     await database["families"].update_one(
         {"family_id": user["family_id"]}, {"$set": changes}
@@ -16882,6 +17520,21 @@ def stripe_changes_for_family(event: dict, family: dict, changes: dict) -> dict:
         for key in ("plan", "billing_cycle", "stripe_subscription_status"):
             changes.pop(key, None)
         return changes
+    if etype == "checkout.session.completed" and obj.get("subscription"):
+        # Coming back after cancelling (review of 2026-12-06): the status
+        # stayed "canceled", so the paying household looked unbilled. Plans
+        # offered no way to manage or cancel the new subscription, and a
+        # second checkout was allowed, starting another charge on the same
+        # card. A completed checkout means its subscription is live; Stripe's
+        # own status updates refine it from here.
+        # Only for a subscription the household did not already hold: a
+        # redelivered checkout for one since cancelled must not revive it.
+        if not current or current != obj.get("subscription"):
+            changes["stripe_subscription_status"] = "active"
+        elif (family or {}).get("stripe_subscription_status") in CARD_SUBSCRIPTION_OVER:
+            # Nor give back the plan it paid for: that subscription is over.
+            for key in ("plan", "billing_cycle"):
+                changes.pop(key, None)
     plan = changes.get("plan")
     if plan == "village":
         changes["pending_plan"] = None
@@ -17043,10 +17696,16 @@ def billed_by_card(family: dict) -> bool:
     time, wherever you subscribed". This is the fact the Plans page needs to
     offer them the way out.
     """
+    family = family or {}
+    status = family.get("stripe_subscription_status")
+    # Only a status under which the card still carries the plan. "unpaid",
+    # "paused" or "incomplete" put the household on Free; left on the record,
+    # they made a later App Store or Google Play plan look card-billed, and
+    # that plan's expiry then never took it back (small points, 2026-12-06).
     return bool(
-        (family or {}).get("stripe_customer_id")
-        and (family or {}).get("plan") in PAID_PLANS
-        and (family or {}).get("stripe_subscription_status") not in CARD_SUBSCRIPTION_OVER
+        family.get("stripe_customer_id")
+        and family.get("plan") in PAID_PLANS
+        and (not status or status in STRIPE_ACTIVE_STATUSES)
     )
 
 
@@ -22328,7 +22987,9 @@ async def create_chore(body: ChoreIn, user: dict = Depends(require_user), databa
         "assigned_members": body.assigned_members,
         "current_assignee": body.assigned_members[0] if body.assigned_members else None,
         "rotate": body.rotate,
-        "star_reward": max(0, int(body.star_reward or 0)),
+        # 20 is the most an approval can pay (resolve clamps to it), so a chore
+        # never promises a child more than the grown-up can award.
+        "star_reward": max(0, min(20, int(body.star_reward or 0))),
         "last_rotated": utcnow(),
         "created_at": utcnow(),
     }
@@ -22807,8 +23468,10 @@ async def metrics_funnel(days: int = 30, user=Depends(require_user), database=De
         "total_users": await users_col.count_documents({}),
         # New in the window
         "signups": await users_col.count_documents({"created_at": {"$gte": cutoff}}),
+        # A joiner's setup is skipped, not finished: not counted as onboarded.
         "onboarded": await users_col.count_documents(
-            {"created_at": {"$gte": cutoff}, "onboarding_completed": True}),
+            {"created_at": {"$gte": cutoff}, "onboarding_completed": True,
+             "onboarding_skipped_as_joiner": {"$ne": True}}),
         "invites_sent": await invites_col.count_documents({"created_at": {"$gte": cutoff}}),
         "invites_accepted": await invites_col.count_documents(
             {"status": "accepted", "accepted_at": {"$gte": cutoff}}),
@@ -23218,7 +23881,7 @@ async def send_support_ack_email(ticket: dict) -> dict:
     to = (ticket.get("user_email") or "").strip()
     if not RESEND_API_KEY or not INVITE_FROM_EMAIL or not to:
         return {"sent": False, "error": "email not configured"}
-    name = (ticket.get("user_name") or "").split(" ")[0] or "there"
+    name = mail_greeting_name((ticket.get("user_name") or "").split(" ")[0])
     subject = f"We\'ve got your message — {APP_NAME} support"
     text = (
         f"Hi {name},\n\n"
@@ -23268,8 +23931,11 @@ async def notify_admins_of_support_ticket(database, ticket: dict) -> dict:
     reached = {"admins": 0, "devices": 0, "web": 0}
     if not ADMIN_EMAILS:
         return reached
+    # Only addresses not shown to be unproven: a ticket is somebody's words,
+    # not for whoever registered an admin address and never confirmed it.
     admins = [a async for a in database["users"].find(
-        {"email": {"$in": sorted(ADMIN_EMAILS)}}, {"_id": 0, "user_id": 1})]
+        {"email": {"$in": sorted(ADMIN_EMAILS)}},
+        {"_id": 0, "user_id": 1, "email": 1, "email_verified": 1}) if is_admin_user(a)]
     who = ticket.get("user_name") or ticket.get("user_email") or "A user"
     for admin in admins:
         if not admin.get("user_id"):
@@ -23445,7 +24111,8 @@ async def metrics_grant_evidence(days: int = 30, format: str = "json",
     accounts = []
     async for row in database["users"].find(
             {}, {"_id": 0, "user_id": 1, "family_id": 1, "email": 1, "role": 1, "is_teen": 1,
-                 "created_at": 1, "last_active_at": 1, "last_active_day": 1, "onboarding_completed": 1}):
+                 "created_at": 1, "last_active_at": 1, "last_active_day": 1, "onboarding_completed": 1,
+                 "onboarding_skipped_as_joiner": 1}):
         # A teen is an account, not an adult: flagged is_teen at the join,
         # or carrying the role on older rows.
         if row.get("is_teen") or str(row.get("role") or "").strip().lower() in ("teen", "child"):
@@ -23536,7 +24203,7 @@ async def metrics_grant_evidence(days: int = 30, format: str = "json",
     days_to_second = []
     for fid, (when, who) in joined_in_window.items():
         joiner = by_uid.get(who) or {}
-        if joiner.get("onboarding_completed"):
+        if joiner.get("onboarding_completed") and not joiner.get("onboarding_skipped_as_joiner"):
             onboarded += 1
         if who and await first_action(who):
             acted += 1
@@ -23583,7 +24250,8 @@ async def metrics_grant_evidence(days: int = 30, format: str = "json",
         "sharing_households": len(await families_with("cards", {"shared": True})),
         "signups_in_window": sum(1 for r in accounts if created(r) and created(r) >= window_start),
         "onboarding_completed_in_window": sum(
-            1 for r in accounts if created(r) and created(r) >= window_start and r.get("onboarding_completed")),
+            1 for r in accounts if created(r) and created(r) >= window_start
+            and r.get("onboarding_completed") and not r.get("onboarding_skipped_as_joiner")),
         "invites_sent_in_window": await invites.count_documents({"created_at": {"$gte": window_start}}),
         "invites_accepted_in_window": await invites.count_documents(
             {"status": "accepted", "accepted_at": {"$gte": window_start}}),
@@ -23690,7 +24358,14 @@ async def submit_support_contact(
         notified["email"] = {"sent": False, "error": f"{type(exc).__name__}: {exc}"[:160]}
     # The acknowledgement promises a reply. Feedback asks for none, and a
     # "we'll get back to you" in answer to "I love the new look" is noise.
-    if kind == "support":
+    # It also carries their words back to the account's address, so never to
+    # an address still waiting for its sign-up code: otherwise anyone could
+    # sign up with a stranger's address and have our sender mail that stranger
+    # any text they liked (full review, 2026-12-06). Accounts from before
+    # sign-up codes carry no flag and keep their receipts, as admins do.
+    if kind == "support" and user.get("email_verified") is False:
+        notified["ack"] = {"sent": False, "error": "address not confirmed"}
+    elif kind == "support":
         try:
             notified["ack"] = await asyncio.wait_for(send_support_ack_email(ticket), timeout=20.0)
         except Exception as exc:  # noqa: BLE001

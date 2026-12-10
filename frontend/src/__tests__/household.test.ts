@@ -19,7 +19,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-import { adultCount, isParentRole, isSoloHousehold } from '../household';
+import { adultCount, isParentRole, isSoloHousehold, PARENT_ROLES } from '../household';
 
 const me = { role: 'parent' };
 const coParent = { role: 'co-parent' };
@@ -120,18 +120,21 @@ describe('the Feed gates the co-parent nudge on adults', () => {
   });
 
   it('the server and the client agree on which roles are parent-level', () => {
-    // _is_parent_role is the original; household.ts must not quietly widen it.
+    // _is_parent_role is the original; household.ts must hold the same words.
     const server = readFileSync(join(__dirname, '..', '..', '..', 'backend', 'server.py'), 'utf8');
-    const block = server.slice(server.indexOf('def _is_parent_role'),
-                               server.indexOf('def _is_parent_role') + 400);
-    for (const role of ['parent', 'co-parent']) {
-      expect(block).toContain(`"${role}"`);
-    }
+    const block = server.slice(server.indexOf('PARENT_ROLES = frozenset({'),
+                               server.indexOf('})', server.indexOf('PARENT_ROLES = frozenset({')));
+    const serverWords = Array.from(block.matchAll(/"([^"]+)"/g)).map((m) => m[1]).sort();
+    expect(serverWords).toEqual([...PARENT_ROLES].sort());
+    expect(serverWords).toContain('parent');
+    expect(serverWords).toContain('co-parent');
     expect(isParentRole('parent')).toBe(true);
     expect(isParentRole('co-parent')).toBe(true);
+    expect(isParentRole(' Dad ')).toBe(true);
+    expect(isParentRole('Maman')).toBe(true);
     // Anything the server would refuse, the client refuses too.
-    for (const role of ['child', 'teen', 'helper']) {
-      expect(block).not.toContain(`"${role}"`);
+    for (const role of ['child', 'teen', 'helper', 'grandma', 'nanny']) {
+      expect(serverWords).not.toContain(role);
       expect(isParentRole(role)).toBe(false);
     }
   });

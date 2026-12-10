@@ -1,3 +1,5 @@
+import { localeFor } from './utils/date';
+
 /**
  * Reading back a date this app wrote for a human to look at.
  *
@@ -39,4 +41,26 @@ export function parseDisplayDate(text: string, locale: string): Date | null {
 
   const parsed = new Date(Number(year[0]), month, Number(day[0]));
   return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+/**
+ * The locale the date picker writes and reads its day in. Plain 'en' formats
+ * US-first ("Dec 24, 2026"), which reads wrong in a European product whose
+ * own placeholder is "e.g. 24 Dec": en-GB keeps English wording, day first.
+ * A screen that hands the date picker a value, or parses what it emits, uses the
+ * same function so both ends agree.
+ */
+export function pickerLocale(lang?: string): string {
+  return lang === 'en' || !lang ? 'en-GB' : localeFor(lang);
+}
+
+/** The years a column lists: from `back` before this one to `ahead` after,
+ *  plus the chosen year when it falls outside that window. */
+export function pickerYears(thisYear: number, chosen: number, back = 0, ahead = 2): number[] {
+  const base: number[] = [];
+  for (let y = thisYear - back; y <= thisYear + ahead; y += 1) base.push(y);
+  // A day already set outside that window has to be listed, or the column
+  // highlights nothing, scrolls to the top, and quietly saves a different
+  // year than the one being shown.
+  return base.includes(chosen) ? base : [...base, chosen].sort((a, b) => a - b);
 }

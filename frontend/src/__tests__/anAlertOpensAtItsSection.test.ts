@@ -33,6 +33,32 @@ describe('an alert opens the admin page at its section', () => {
   it('lets go the moment the reader touches the page, and after a while anyway', () => {
     expect(src).toMatch(/onScrollBeginDrag=\{stopFollowing\}/);
     expect(src).toMatch(/onTouchStart=\{stopFollowing\}/);
-    expect(src).toMatch(/setTimeout\(stopFollowing, FOLLOW_MS\)/);
+    expect(src).toMatch(/stopFollowing\(\);\s*\}\s*\};\s*followStop\.current = setTimeout\(quiet, nextWait\(\)\)/);
+  });
+
+  it('counts the quiet spell from the last time the page grew, up to a cap', () => {
+    // A window counted from the first layout let go while a slow report was
+    // still on its way, and Billing ended up below the screen (2026-12-06).
+    expect(src).toMatch(/if \(followStop\.current\) clearTimeout\(followStop\.current\);/);
+    expect(src).toMatch(/followStop\.current = setTimeout\(quiet, nextWait\(\)\)/);
+    expect(src).toMatch(/now - followStart\.current > FOLLOW_MAX_MS/);
+    expect(src).not.toMatch(/if \(!followStop\.current\) followStop\.current = setTimeout/);
+  });
+
+  it('keeps following while a report is still on its way', () => {
+    expect(src).toMatch(/pendingLoads\.current > 0 && Date\.now\(\) - started < FOLLOW_MAX_MS/);
+    // Every request the page makes is counted, not just some of them.
+    const load = src.slice(src.indexOf('const load = useCallback'), src.indexOf('useFocusEffect('));
+    expect(load).not.toMatch(/[^(]api\.get\w+\([^)]*\)\.then/);
+    expect(load).toMatch(/await track\(api\.getMetricsSummary/);
+  });
+
+  it('on the web, a key, a click or a pointer also lets go', () => {
+    expect(src).toMatch(/onKeyDown: stopFollowing, onMouseDown: stopFollowing, onPointerDown: stopFollowing/);
+  });
+
+  it('only the newest measurement moves the page', () => {
+    expect(src).toMatch(/const seq = \+\+followSeq\.current;/);
+    expect(src).toMatch(/if \(following\.current && seq === followSeq\.current\)/);
   });
 });

@@ -12,7 +12,7 @@ import { SpendingView } from '../../src/components/SpendingView';
 import { PressScale } from '../../src/components/PressScale';
 import { KeyboardAwareScrollView } from '../../src/components/KeyboardAwareScrollView';
 import { WindowedList } from '../../src/components/WindowedList';
-import { localeFor } from '../../src/utils/date';
+import { localeFor, displayLocale } from '../../src/utils/date';
 import KeyboardAwareBottomSheet from '../../src/components/KeyboardAwareBottomSheet';
 import AppToast from '../../src/components/AppToast';
 import { useToast } from '../../src/hooks/useToast';
@@ -1456,7 +1456,7 @@ export default function Kitchen() {
 
   const histDate = (iso: string) => {
     const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString([], { day: '2-digit', month: 'short' });
+    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(displayLocale(lang), { day: '2-digit', month: 'short' });
   };
 
 
@@ -2188,10 +2188,44 @@ export default function Kitchen() {
               </View>
             ) : null}
 
+            {/* Free's monthly taste, with the month's count in plain words. */}
+            {mealTaste ? (
+              <Text testID="meal-taste-count" style={styles.scanHint}>
+                {mealTaste.left > 0
+                  ? t('taste_meal_left', { left: mealTaste.left, limit: mealTaste.limit })
+                  : t('taste_meal_spent', {
+                      limit: mealTaste.limit,
+                      date: new Date(mealTaste.resets_on).toLocaleDateString(localeFor(lang), { day: 'numeric', month: 'long' }),
+                    })}
+              </Text>
+            ) : null}
+
+            {/* Two things worth a tile: ideas for the days with nothing on
+                them, and the camera. A locked family can still open the ideas
+                (seeing seven dinners sells Premium better than a lock);
+                adding one is what asks for the upgrade. */}
+            <View style={styles.tileRow}>
+              <PressScale testID="meal-suggest" accessibilityRole="button" onPress={openSuggest} style={[styles.actTile, { backgroundColor: ui.lavender }]}>
+                <Sparkles color={ui.lavenderText} size={20} />
+                <Text style={styles.actTileText}>{t('kit_ideas_tile')}</Text>
+              </PressScale>
+              {!mealLocked ? (
+                <PressScale testID="capture-recipe" accessibilityRole="button" onPress={openCapture} style={[styles.actTile, { backgroundColor: ui.orangeSoft }]}>
+                  <Camera color={ui.orangeText} size={20} />
+                  <Text style={styles.actTileText}>{t('kit_capture_tile')}</Text>
+                </PressScale>
+              ) : mealTaste && mealTaste.left > 0 ? (
+                <PressScale testID="meal-taste-add" accessibilityRole="button" onPress={() => setShowMealAdd(true)} style={[styles.actTile, { backgroundColor: ui.orangeSoft }]}>
+                  <Plus color={ui.orangeText} size={20} />
+                  <Text style={styles.actTileText}>{t('kit_plan_meal')}</Text>
+                </PressScale>
+              ) : null}
+            </View>
+
             {/* Tonight, then the days after it, then what still has to be
-                bought — the three things a kitchen is asked, in the order the
-                final design drew them. The planner, the ideas, the camera and
-                the recipes stay below, as they were. */}
+                bought. The ideas and the camera come first, above tonight:
+                they are what the page is for (Roland, 2026-12-08). Ask for
+                a recipe and the small links stay at the foot. */}
             {(() => {
               const now = new Date();
               const today = dayKey(now);
@@ -2368,40 +2402,6 @@ export default function Kitchen() {
             })()}
 
             <PremiumPreviewBanner />
-
-            {/* Free's monthly taste, with the month's count in plain words. */}
-            {mealTaste ? (
-              <Text testID="meal-taste-count" style={styles.scanHint}>
-                {mealTaste.left > 0
-                  ? t('taste_meal_left', { left: mealTaste.left, limit: mealTaste.limit })
-                  : t('taste_meal_spent', {
-                      limit: mealTaste.limit,
-                      date: new Date(mealTaste.resets_on).toLocaleDateString(localeFor(lang), { day: 'numeric', month: 'long' }),
-                    })}
-              </Text>
-            ) : null}
-
-            {/* Two things worth a tile: ideas for the days with nothing on
-                them, and the camera. A locked family can still open the ideas
-                (seeing seven dinners sells Premium better than a lock);
-                adding one is what asks for the upgrade. */}
-            <View style={styles.tileRow}>
-              <PressScale testID="meal-suggest" accessibilityRole="button" onPress={openSuggest} style={[styles.actTile, { backgroundColor: ui.lavender }]}>
-                <Sparkles color={ui.lavenderText} size={20} />
-                <Text style={styles.actTileText}>{t('kit_ideas_tile')}</Text>
-              </PressScale>
-              {!mealLocked ? (
-                <PressScale testID="capture-recipe" accessibilityRole="button" onPress={openCapture} style={[styles.actTile, { backgroundColor: ui.orangeSoft }]}>
-                  <Camera color={ui.orangeText} size={20} />
-                  <Text style={styles.actTileText}>{t('kit_capture_tile')}</Text>
-                </PressScale>
-              ) : mealTaste && mealTaste.left > 0 ? (
-                <PressScale testID="meal-taste-add" accessibilityRole="button" onPress={() => setShowMealAdd(true)} style={[styles.actTile, { backgroundColor: ui.orangeSoft }]}>
-                  <Plus color={ui.orangeText} size={20} />
-                  <Text style={styles.actTileText}>{t('kit_plan_meal')}</Text>
-                </PressScale>
-              ) : null}
-            </View>
 
             {/* Ask for a recipe: a free-text dish, written on the spot without
                 adding it to the plan first. Behind a link at the foot, so the

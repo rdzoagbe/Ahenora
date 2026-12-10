@@ -13,6 +13,7 @@ import { useKidsSectionsHidden } from '../src/kidsSections';
 import { useUI, UIColors } from '../src/components/Kit';
 import { useStore } from '../src/store';
 import { api, FamilyMember, Medicine, MemberJob, MemberJobsToday, MemberRecord, Redemption, Reward, StarTransaction, Vaccination } from '../src/api';
+import { isParentRole } from '../src/household';
 import { KidPageTop } from '../src/components/KidPageTop';
 import { personTone } from '../src/homeFamily';
 import { localDayIso, localeFor } from '../src/utils/date';
@@ -27,7 +28,7 @@ type Kind = 'parent' | 'teen' | 'kid' | 'helper' | 'member';
 
 function kindOf(role: string): Kind {
   const r = (role || '').toLowerCase();
-  if (r === 'parent' || r === 'co-parent') return 'parent';
+  if (isParentRole(r)) return 'parent';
   if (r === 'teen') return 'teen';
   if (r === 'child') return 'kid';
   if (r === 'helper') return 'helper';
@@ -498,7 +499,7 @@ export default function MemberProfile() {
     // question nobody can answer correctly.
     Alert.alert(t('rec_med_remove_q', { name: m.name }), t('rec_health_erase_body'), [
       { text: t('cancel'), style: 'cancel' },
-      { text: t('remove'), style: 'destructive', onPress: () => { go(); } },
+      { text: t('set_remove'), style: 'destructive', onPress: () => { go(); } },
     ]);
   }, [id, t, offerHealthUndo]);
 
@@ -781,7 +782,7 @@ export default function MemberProfile() {
             <ChevronLeft color={ui.text} size={22} />
           </PressScale>
           <View style={styles.headMid}>
-            <Text style={styles.headName} numberOfLines={1}>{displayName}</Text>
+            <Text style={styles.headName} numberOfLines={2}>{displayName}</Text>
             <View style={[styles.headBadge, { backgroundColor: badgeTone.bg }]}>
               <Text style={[styles.headBadgeText, { color: badgeTone.fg }]}>{roleLabel}</Text>
             </View>
@@ -1407,7 +1408,7 @@ const createStyles = (ui: UIColors) => StyleSheet.create({
   },
   backBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   headMid: { flex: 1, alignItems: 'center', gap: 4 },
-  headName: { fontFamily: 'Figtree_800ExtraBold', fontSize: 18, color: ui.text, maxWidth: '90%' },
+  headName: { fontFamily: 'Figtree_800ExtraBold', fontSize: 18, color: ui.text, maxWidth: '90%', textAlign: 'center' },
   headBadge: { borderRadius: 999, paddingHorizontal: 9, paddingVertical: 2 },
   headBadgeText: { fontFamily: 'Figtree_700Bold', fontSize: 10.5, letterSpacing: 0.4, textTransform: 'uppercase' },
 

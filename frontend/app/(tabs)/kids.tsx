@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { dialogStarChoices } from '../../src/starChoices';
+import { cleanMoney, moneyValue } from '../../src/moneyInput';
 import { starReasonText } from '../../src/starReason';
 import {
   View,
@@ -64,6 +66,7 @@ import { allowanceDue, childTileLine, headerFaces, headerShowsFaces, needsFace, 
 import FamilyFaces from '../../src/components/FamilyFaces';
 import FacePickerSheet from '../../src/components/FacePickerSheet';
 import { api, logEvent, ActivityEntry, AllowanceConfig, AllowanceTxn, ChatThreadSummary, Chore, FamilyMember, Redemption, Reward, Routine, StarTransaction } from '../../src/api';
+import { isParentRole } from '../../src/household';
 import { usePremiumGate, LockBadge, PremiumPreviewBanner } from '../../src/components/PremiumGate';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { logger } from '../../src/logger';
@@ -252,7 +255,7 @@ export default function Kids() {
   // Teen-finished tasks waiting for a parent to award the star.
   // Teens AND young children in kid mode: both finish a task and wait for a
   // parent to say what it was worth. One queue, one screen, one rule.
-  const [teenApprovals, setTeenApprovals] = useState<{ card_id: string; title: string; teen_name: string; who?: string }[]>([]);
+  const [teenApprovals, setTeenApprovals] = useState<{ card_id: string; title: string; teen_name: string; who?: string; stars?: number }[]>([]);
   const [approvingId, setApprovingId] = useState<string | null>(null);
 
 
@@ -500,7 +503,7 @@ export default function Kids() {
   // function means the groups cannot quietly drift apart.
   const renderTile = useCallback((m: FamilyMember) => {
               const roleLc = (m.role || '').toLowerCase();
-              const isParent = roleLc === 'parent' || roleLc === 'co-parent';
+              const isParent = isParentRole(roleLc);
               const isHelper = roleLc === 'helper';
               const isKid = roleLc === 'child' || roleLc === 'teen';
               // Invited, but never actually signed in. The server has always
@@ -914,12 +917,13 @@ export default function Kids() {
   // A flat 1 star for every approved teen task felt stingy next to managed kids
   // (who earn 5 for an assigned task). Let the parent pick the reward so a
   // bigger job can be recognized.
-  const approveWithStars = (cardId: string) => {
+  // A job worth something other than 1, 3 or 5 offers its own value too.
+  const approveWithStars = (cardId: string, worth?: number) => {
     Alert.alert(t('teen_approve_title'), t('teen_approve_msg'), [
       { text: t('cancel'), style: 'cancel' },
-      { text: '1 ⭐', onPress: () => resolveApproval(cardId, true, 1) },
-      { text: '3 ⭐', onPress: () => resolveApproval(cardId, true, 3) },
-      { text: '5 ⭐', onPress: () => resolveApproval(cardId, true, 5) },
+      // Android keeps only 3 buttons: Cancel plus two choices.
+      ...dialogStarChoices(worth, Platform.OS === 'android' ? 2 : 9).map((n) => (
+        { text: `${n} ⭐`, onPress: () => resolveApproval(cardId, true, n) })),
     ]);
   };
 
@@ -1291,7 +1295,7 @@ export default function Kids() {
 
   const saveAllowance = async () => {
     if (!activeChild) return;
-    const amount = parseInt(alwAmount || '', 10);
+    const amount = moneyValue(alwAmount);
     if (Number.isNaN(amount) || amount < 0) { showToast(t('kids_valid_amount'), 'error'); return; }
     setSaving(true);
     try {
@@ -1618,7 +1622,8 @@ export default function Kids() {
   const createChore = useCallback(async () => {
     const title = choreTitle.trim();
     if (!title) { showToast(t('kids_chore_title_required'), 'error'); return; }
-    const stars = Math.max(0, parseInt(choreStars || '0', 10) || 0);
+    // 20 is the most a grown-up can award for one job, so a chore cannot promise more.
+    const stars = Math.min(20, Math.max(0, parseInt(choreStars || '0', 10) || 0));
     if (choreMembers.length === 0) { showToast(t('kids_chore_who_required'), 'error'); return; }
     setSaving(true);
     try {
@@ -1822,7 +1827,7 @@ export default function Kids() {
               <PressScale testID="child-back" onPress={() => setFocusedChild(null)} style={styles.focusBack} accessibilityLabel={t('back')} hitSlop={6}>
                 <ChevronLeft color={ui.text} size={22} />
               </PressScale>
-              <Text style={styles.focusTitle} numberOfLines={1}>{activeChild.name}</Text>
+              <Text style={styles.focusTitle} numberOfLines={2}>{activeChild.name}</Text>
               {/* A teen opens their own conversation; a young child opens the
                   note thread a parent writes to them, which they read in kid
                   mode. Either way the button only appears when the server has
@@ -1981,7 +1986,7 @@ export default function Kids() {
                       </PressScale>
                       <PressScale
                         testID={`teen-approve-${a.card_id}`}
-                        onPress={() => approveWithStars(a.card_id)}
+                        onPress={() => approveWithStars(a.card_id, a.stars)}
                         disabled={approvingId === a.card_id}
                         style={styles.approvalApprove}
                       >
@@ -2061,7 +2066,7 @@ export default function Kids() {
                           English possessive 's has no equivalent in fr/es/de,
                           where it reads "Les étoiles de X". */}
                       <View style={styles.walletLabelRow}>
-                        <Text style={styles.walletLabel} numberOfLines={1}>{t('kids_childs_stars', { name: activeChild.name })}</Text>
+                        <Text style={styles.walletLabel} numberOfLines={2}>{t('kids_childs_stars', { name: activeChild.name })}</Text>
                         {/* Beside the name, because it manages the child. The
                             pencil below sits beside the balance, because that
                             is what it corrects. */}
@@ -2750,8 +2755,8 @@ export default function Kids() {
                   <View key={chore.chore_id} style={styles.featureRow}>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.featureRowTitle} numberOfLines={1}>{chore.title}</Text>
-                      <Text style={styles.featureRowSub} numberOfLines={1}>
-                        {chore.current_assignee ? memberName(chore.current_assignee) : t('kids_unassigned')} · {chore.frequency}
+                      <Text style={styles.featureRowSub} numberOfLines={2}>
+                        {chore.current_assignee ? memberName(chore.current_assignee) : t('kids_unassigned')} · {chore.frequency === 'weekly' ? t('kids_chore_weekly') : t('kids_chore_daily')}
                         {chore.star_reward ? ` · ${t('kids_worth', { n: chore.star_reward })}` : ''}
                       </Text>
                     </View>
@@ -3444,7 +3449,7 @@ export default function Kids() {
         </View>
         <Text style={styles.sheetHelp}>{t('kids_for')} {activeChild?.name || t('kids_selected_child')}</Text>
         <Text style={styles.label}>{t('kids_amount')}</Text>
-        <TextInput testID="allowance-amount" returnKeyType="done" onSubmitEditing={() => saveAllowance()} value={alwAmount} onChangeText={(v) => setAlwAmount(cleanNumber(v))} keyboardType="number-pad" placeholder="5" placeholderTextColor={ui.muted} style={styles.input} />
+        <TextInput testID="allowance-amount" returnKeyType="done" onSubmitEditing={() => saveAllowance()} value={alwAmount} onChangeText={(v) => setAlwAmount(cleanMoney(v))} keyboardType="decimal-pad" placeholder="5" placeholderTextColor={ui.muted} style={styles.input} />
         <Text style={styles.label}>{t('kids_frequency')}</Text>
         <View style={styles.freqRow}>
           {['weekly', 'biweekly', 'monthly'].map((f) => (
@@ -3618,8 +3623,8 @@ const createStyles = (ui: UIColors) => StyleSheet.create({
   hubAddText: { fontFamily: 'Figtree_700Bold', fontSize: 15, color: ui.text },
   focusHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 6, marginBottom: 2 },
   focusBack: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: ui.card, borderWidth: 1, borderColor: ui.line },
-  focusTitle: { flex: 1, fontFamily: 'Figtree_800ExtraBold', fontSize: 22, letterSpacing: -0.3, color: ui.text },
-  focusMsg: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 36, paddingHorizontal: 12, borderRadius: 99, justifyContent: 'center', backgroundColor: ui.orangeDeep },
+  focusTitle: { flex: 1, minWidth: 0, fontFamily: 'Figtree_800ExtraBold', fontSize: 22, letterSpacing: -0.3, color: ui.text },
+  focusMsg: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 36, flexShrink: 0, paddingHorizontal: 12, borderRadius: 99, justifyContent: 'center', backgroundColor: ui.orangeDeep },
   focusMsgText: { color: '#FFFFFF', fontFamily: 'Figtree_800ExtraBold', fontSize: 12.5 },
   scroll: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 40 },
   bellWrap: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
@@ -3641,7 +3646,9 @@ const createStyles = (ui: UIColors) => StyleSheet.create({
   walletAvatarIllus: { width: 52, height: 52, borderRadius: 99, overflow: 'hidden' },
   walletAvatarText: { fontFamily: 'Figtree_800ExtraBold', fontSize: 20 },
   walletLabel: { color: ui.muted, fontFamily: 'Figtree_600SemiBold', fontSize: 13, flexShrink: 1 },
-  walletLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  // Wraps: the Manage pill drops under the label rather than squeezing it to
+  // "Les étoil…" beside it (review of 2026-12-06).
+  walletLabelRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   // A findable control, not a lone grey ⋯. Setting a child's age (and PIN, and
   // teen invite) lives behind this, so it says "Manage" in a tinted pill rather
   // than hiding behind three dots nobody reads as a button.

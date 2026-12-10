@@ -19,7 +19,7 @@ pixel count, so a second store is a size, not a second copy of this file. The
 fractions are the Play numbers divided by the Play canvas, which means the Play
 output is byte-for-byte what it was before this was parameterised.
 
-The raw captures are 1170x2532, comfortably above the widest phone image either
+The raw captures are 1236x2745, comfortably above the widest phone image either
 canvas asks for, so nothing has to be re-captured for the App Store.
 """
 import sys, os
@@ -37,9 +37,13 @@ STORE = sys.argv[4] if len(sys.argv) > 4 else "play"
 # exact pixel sizes for the slot you are filling, so both are generated:
 #   appstore   6.9" iPhone (16 Pro Max)   1320x2868
 #   appstore65 6.5" iPhone (11 Pro Max)   1284x2778
+#   appstore63 6.3" iPhone (16 Pro)       1206x2622   (the required slot)
 CANVAS = {"play": (1200, 2133, 0.6333),
           "appstore": (1320, 2868, 0.76),
-          "appstore65": (1284, 2778, 0.76)}
+          "appstore65": (1284, 2778, 0.76),
+          # 6.3" iPhone (16 Pro / 17). The slot App Store Connect marks
+          # REQUIRED: it refused the 6.9" files there on 2026-12-05.
+          "appstore63": (1206, 2622, 0.76)}
 if STORE not in CANVAS:
     sys.exit(f"unknown store {STORE!r}; expected one of {sorted(CANVAS)}")
 os.makedirs(OUT, exist_ok=True)
@@ -63,19 +67,19 @@ SUB_MAX, SUB_MIN = round(38 * _w), round(28 * _w)
 SLIDES = {
     "en": [
         ("01-kids.png",     "Chores kids\nwant to finish",            "Stars, a weekend treat, pocket money on time"),
-        ("02-feed.png",     "The whole family's\nday, sorted",         "Tasks, reminders and the daily plan"),
-        ("03-calendar.png", "One shared\nfamily calendar",            "You each choose exactly what to share"),
-        ("04-kitchen.png",  "The week's meals,\nplanned in minutes",  "Snap a recipe, sync it to your shopping list"),
-        ("05-quickadd.png", "Capture anything\nin a single tap",      "Type it, scan it, or just say it"),
-        ("06-household.png","Everything a\nhousehold needs",          "Vault, calendar, kids and co-parenting"),
+        ("02-people.png",   "Every child's week,\nat a glance",       "Stars earned and jobs done, side by side"),
+        ("03-feed.png",     "The whole family's\nday, sorted",         "Tasks, reminders and the daily plan"),
+        ("04-calendar.png", "One shared\nfamily calendar",            "You each choose exactly what to share"),
+        ("05-kitchen.png",  "The week's meals,\nplanned in minutes",  "Snap a recipe, sync it to your shopping list"),
+        ("06-quickadd.png", "Capture anything\nin a single tap",      "Type it, scan it, or just say it"),
     ],
     "fr": [
         ("01-kids.png",     "Des corvées que les enfants\nont envie de finir",   "Des étoiles, une récompense le week-end, l'argent de poche à l'heure"),
-        ("02-feed.png",     "La journée de toute\nla famille, organisée",        "Tâches, rappels et le programme du jour"),
-        ("03-calendar.png", "Un seul calendrier\nfamilial partagé",              "Chacun choisit précisément ce qu'il partage"),
-        ("04-kitchen.png",  "Les repas de la semaine,\nplanifiés en minutes",    "Photographiez une recette, synchronisez la liste de courses"),
-        ("05-quickadd.png", "Capturez tout\nen un seul geste",                   "Écrivez-le, scannez-le, ou dites-le simplement"),
-        ("06-household.png","Tout ce dont un\nfoyer a besoin",                   "Coffre, calendrier, enfants et coparentalité"),
+        ("02-people.png",   "La semaine de chaque\nenfant, en un coup d'œil",    "Étoiles gagnées et corvées faites, côte à côte"),
+        ("03-feed.png",     "La journée de toute\nla famille, organisée",        "Tâches, rappels et le programme du jour"),
+        ("04-calendar.png", "Un seul calendrier\nfamilial partagé",              "Chacun choisit précisément ce qu'il partage"),
+        ("05-kitchen.png",  "Les repas de la semaine,\nplanifiés en minutes",    "Photographiez une recette, synchronisez la liste de courses"),
+        ("06-quickadd.png", "Capturez tout\nen un seul geste",                   "Écrivez-le, scannez-le, ou dites-le simplement"),
     ],
 }
 

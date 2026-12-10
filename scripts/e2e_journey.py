@@ -314,13 +314,19 @@ async def main():
                   {"email": "e2e-admin@sim.test", "relationship": "Admin"}, tok_a)
         admin_token_val = inv["invite"]["token"]
         try:
-            api("POST", "/auth/register",
-                {"name": "Admin Sim", "email": "e2e-admin@sim.test",
-                 "password": "password123", "invite_token": admin_token_val})
+            admin = api("POST", "/auth/register",
+                        {"name": "Admin Sim", "email": "e2e-admin@sim.test",
+                         "password": "password123", "invite_token": admin_token_val})
         except urllib.error.HTTPError:
-            api("POST", "/auth/login",
-                {"email": "e2e-admin@sim.test", "password": "password123",
-                 "invite_token": admin_token_val})
+            admin = api("POST", "/auth/login",
+                        {"email": "e2e-admin@sim.test", "password": "password123",
+                         "invite_token": admin_token_val})
+        # An admin address counts only once its owner has entered the emailed
+        # code (full review, 2026-12-06), and this backend makes accounts enter
+        # it. The tester confirms, the way the real one did.
+        if not (admin.get("user") or {}).get("email_confirmed"):
+            admin_code = api("GET", "/__e2e/email-code?email=e2e-admin%40sim.test")["code"]
+            api("POST", "/auth/email/confirm", {"code": admin_code}, admin["session_token"])
         # The admin-household check is cached for 60s — wait it out.
         await asyncio.sleep(61)
 

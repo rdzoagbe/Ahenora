@@ -4,6 +4,7 @@ import { BlurView } from 'expo-blur';
 import { X, Sparkles, Share2 } from 'lucide-react-native';
 import { PressScale } from './PressScale';
 import { useStore } from '../store';
+import { displayLocale } from '../utils/date';
 import { api } from '../api';
 import { handlePlanLimitError } from './UpgradeModal';
 import { logger } from '../logger';
@@ -18,7 +19,7 @@ interface Props {
 const BG_SOURCE = require('../../assets/images/sunday-brief-bg.jpg');
 
 export function SundayBriefModal({ visible, onClose }: Props) {
-  const { t, showUpgradePrompt, theme } = useStore();
+  const { t, showUpgradePrompt, theme, lang } = useStore();
   const [loading, setLoading] = useState(false);
   const [brief, setBrief] = useState<string | null>(null);
   // Whether what is on screen was actually written by the model. False means
@@ -125,7 +126,7 @@ export function SundayBriefModal({ visible, onClose }: Props) {
                 <Text style={[styles.briefText, { color: theme.colors.text }]}>{brief}</Text>
                 {generatedAt ? (
                   <Text style={[styles.generatedAt, { color: theme.colors.textMuted }]}>
-                    {new Date(generatedAt).toLocaleString()}
+                    {new Date(generatedAt).toLocaleString(displayLocale(lang))}
                   </Text>
                 ) : null}
                 <PressScale

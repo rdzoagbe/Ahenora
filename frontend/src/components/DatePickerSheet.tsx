@@ -6,7 +6,7 @@ import KeyboardAwareBottomSheet from './KeyboardAwareBottomSheet';
 import { PressScale } from './PressScale';
 import { useUI, UIColors } from './Kit';
 import { useStore } from '../store';
-import { parseDisplayDate } from '../dateDisplay';
+import { parseDisplayDate, pickerLocale, pickerYears } from '../dateDisplay';
 
 type DatePickerSheetProps = {
   visible: boolean;
@@ -15,7 +15,14 @@ type DatePickerSheetProps = {
   title: string;
   onChange: (value: string | null) => void;
   onClose: () => void;
+  /** Years offered before this one. 0 for a deadline; a document's expiry
+   *  can already be past (a passport that ran out last year). */
+  yearsBack?: number;
+  /** Years offered after this one. A passport or an ID card runs ten years
+   *  and more; a gift deadline never more than two. */
+  yearsAhead?: number;
 };
+
 
 /**
  * A day picker with no time in it — three columns, Day · Month · Year.
@@ -30,7 +37,7 @@ type DatePickerSheetProps = {
  * the picker structured does not require changing what is saved.
  */
 export default function DatePickerSheet({
-  visible, value, title, onChange, onClose,
+  visible, value, title, onChange, onClose, yearsBack = 0, yearsAhead = 2,
 }: DatePickerSheetProps) {
   const ui = useUI();
   const { t, lang } = useStore();
@@ -44,11 +51,7 @@ export default function DatePickerSheet({
   const monthCol = useRef<ScrollView>(null);
   const yearCol = useRef<ScrollView>(null);
 
-  // Plain 'en' formats US-first ("Dec 24, 2026"), which reads wrong in a
-  // European product whose own placeholder is "e.g. 24 Dec". en-GB keeps
-  // English wording with day-first order; the other languages are day-first
-  // already.
-  const locale = lang === 'en' ? 'en-GB' : lang;
+  const locale = pickerLocale(lang);
 
   const today = useMemo(() => new Date(), []);
   const [day, setDay] = useState(today.getDate());
@@ -59,15 +62,13 @@ export default function DatePickerSheet({
   const months = useMemo(() => Array.from({ length: 12 }, (_, m) =>
     new Date(2000, m, 1).toLocaleDateString(locale, { month: 'short' })), [locale]);
 
-  // This year and the next two — a gift deadline is never further out, and a
-  // short list keeps the column tappable rather than an endless scroll.
-  const years = useMemo(() => {
-    const base = [0, 1, 2].map((n) => today.getFullYear() + n);
-    // A deadline already set outside that window has to be listed, or the
-    // column highlights nothing, scrolls to the top, and quietly saves a
-    // different year than the one being shown.
-    return base.includes(year) ? base : [...base, year].sort((a, b) => a - b);
-  }, [today, year]);
+  // By default this year and the next two — a gift deadline is never further
+  // out, and a short list keeps the column tappable rather than an endless
+  // scroll. A screen with longer dates (a document's expiry) widens it.
+  const years = useMemo(
+    () => pickerYears(today.getFullYear(), year, yearsBack, yearsAhead),
+    [today, year, yearsBack, yearsAhead],
+  );
 
   // Never offer the 31st of a 30-day month, or 30 Feb.
   const daysInMonth = useMemo(() => new Date(year, month + 1, 0).getDate(), [year, month]);

@@ -68,38 +68,43 @@ export function PinPad({
 
       <View style={styles.pad}>
         {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+          <View key={d} style={styles.cell}>
+            <PressScale
+              testID={`pin-${d}`}
+              accessibilityRole="button"
+              accessibilityLabel={d}
+              disabled={disabled}
+              onPress={() => onDigit(d)}
+              style={styles.key}
+            >
+              <Text style={[styles.keyText, { color: colors.text }]}>{d}</Text>
+            </PressScale>
+          </View>
+        ))}
+        <View style={styles.cell} />
+        <View style={styles.cell}>
           <PressScale
-            key={d}
-            testID={`pin-${d}`}
+            testID="pin-0"
             accessibilityRole="button"
-            accessibilityLabel={d}
+            accessibilityLabel="0"
             disabled={disabled}
-            onPress={() => onDigit(d)}
+            onPress={() => onDigit('0')}
             style={styles.key}
           >
-            <Text style={[styles.keyText, { color: colors.text }]}>{d}</Text>
+            <Text style={[styles.keyText, { color: colors.text }]}>0</Text>
           </PressScale>
-        ))}
-        <View style={styles.key} />
-        <PressScale
-          testID="pin-0"
-          accessibilityRole="button"
-          accessibilityLabel="0"
-          disabled={disabled}
-          onPress={() => onDigit('0')}
-          style={styles.key}
-        >
-          <Text style={[styles.keyText, { color: colors.text }]}>0</Text>
-        </PressScale>
-        <PressScale
-          testID="pin-back"
-          accessibilityRole="button"
-          disabled={disabled}
-          onPress={onBack}
-          style={styles.key}
-        >
-          <Delete color={colors.muted} size={22} />
-        </PressScale>
+        </View>
+        <View style={styles.cell}>
+          <PressScale
+            testID="pin-back"
+            accessibilityRole="button"
+            disabled={disabled}
+            onPress={onBack}
+            style={styles.key}
+          >
+            <Delete color={colors.muted} size={22} />
+          </PressScale>
+        </View>
       </View>
     </View>
   );
@@ -112,6 +117,13 @@ const styles = StyleSheet.create({
   pad: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 10 },
   // Wide rather than square: three rows of keys plus a header has to fit above
   // the fold on a short phone, and this is the dimension there is slack in.
-  key: { width: '33.333%', aspectRatio: 1.6, alignItems: 'center', justifyContent: 'center' },
+  //
+  // The size lives on a plain View cell and the key fills it. Given to the
+  // key itself, PressScale applied the percentage twice (to its pressable and
+  // again to the view inside it), and on the web every key came out a third
+  // of a third wide: the digits stacked in narrow columns with tiny targets
+  // (review of 2026-12-06).
+  cell: { width: '33.333%', aspectRatio: 1.6 },
+  key: { flex: 1, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center' },
   keyText: { fontFamily: 'Figtree_500Medium', fontSize: 26 },
 });

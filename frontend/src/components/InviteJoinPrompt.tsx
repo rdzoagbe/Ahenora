@@ -20,6 +20,9 @@ export function InviteJoinPrompt() {
   const { user, t, theme, refreshUser, refreshSubscription } = useStore();
   const c = theme.colors;
   const [token, setToken] = useState<string | null>(null);
+  // Which account the card was found for. Signing out (or in as somebody
+  // else) must not leave the last account's invitation on screen.
+  const [tokenOwner, setTokenOwner] = useState<string | null>(null);
   const [inviterName, setInviterName] = useState('');
   const [relationship, setRelationship] = useState('');
   // What this invitation put aside, and how big the household is. Asking
@@ -36,12 +39,36 @@ export function InviteJoinPrompt() {
   // Which confirmation state the last look at the server was made in. An
   // unconfirmed account is told of nothing, so the look is repeated the moment
   // the address is confirmed.
-  const checkedAs = useRef<boolean | null>(null);
+  const checkedAs = useRef<string | null>(null);
   const confirmed = user?.email_confirmed !== false;
+  const userId = user?.user_id ?? null;
+
+  // A new invitation starts clean: "gone", an old error or a half-finished
+  // join from the previous card must not stick to it.
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showInvite = (next: string) => {
+    // The previous card's "joined, closing" timer must not close this one.
+    if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; }
+    setGone(false); setError(null); setJoined(false); setBusy(false);
+    setToken(next);
+  };
 
   useEffect(() => {
-    if (!user || checkedAs.current === confirmed) return;
-    checkedAs.current = confirmed;
+    // Keyed on the account too: signing out and in as somebody else must
+    // look again, not keep the previous account's answer.
+    const key = userId ? `${userId}:${confirmed}` : null;
+    if (!key) {
+      // Signed out: the card goes, and the next sign-in (even the same
+      // account) looks afresh, so a joined or withdrawn invite never comes
+      // back with no timer left to close it.
+      if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; }
+      setToken(null); setTokenOwner(null);
+      setGone(false); setError(null); setJoined(false); setBusy(false);
+      checkedAs.current = null;
+      return;
+    }
+    if (checkedAs.current === key) return;
+    checkedAs.current = key;
     let cancelled = false;
 
     // Links are best-effort — they get buried in junk folders and lose their
@@ -54,11 +81,7 @@ export function InviteJoinPrompt() {
         if (first?.token && !cancelled) {
           setInviterName(first.inviter_name);
           setRelationship(first.relationship || '');
-          setToken(first.token);
-          // Tell the server this one invitation was shown, over the same
-          // URL that just worked (the detail lookup below can be blocked on
-          // some devices). Best effort: it only unlocks "Add now".
-          api.invitesForMe(first.token).catch(() => undefined);
+          setTokenOwner(userId); showInvite(first.token);
           // invitesForMe answers who and what role, not what is waiting. One
           // more lookup so this card reads the same whichever route found the
           // invitation — and it is best effort, because failing it would turn
@@ -95,7 +118,7 @@ export function InviteJoinPrompt() {
           setRelationship(info.relationship || '');
           setHandover(info.handover || null);
           setHousehold(info.household || null);
-          setToken(candidate);
+          setTokenOwner(userId); showInvite(candidate);
         }
       } catch (e: any) {
         logger.warn('pending invite lookup failed', e?.message || e);
@@ -130,7 +153,7 @@ export function InviteJoinPrompt() {
       cancelled = true;
       subscription.remove();
     };
-  }, [user, confirmed]);
+  }, [userId, confirmed]);
 
   const dismiss = () => {
     clearStoredInvite();
@@ -145,7 +168,7 @@ export function InviteJoinPrompt() {
     // Longer than it was: the card now names what moved, and 1.8 seconds is
     // not enough to read it. Four seconds is still a confirmation rather than
     // something to dismiss.
-    setTimeout(() => setToken(null), 4000);
+    closeTimer.current = setTimeout(() => { closeTimer.current = null; setToken(null); }, 4000);
   };
 
   // A 200 alone is not a join: if a fallback lands on a server that ignores
@@ -186,6 +209,11 @@ export function InviteJoinPrompt() {
     if (!token || busy) return;
     setBusy(true);
     setError(null);
+    // This tap is the yes the inviter's "Add now" waits for. Sent over the
+    // read request that found the invitation, which gets through on a phone
+    // that blocks writes, so the inviter can finish the join if every route
+    // below fails. Best effort, and never awaited for long.
+    api.invitesForMe(token).catch(() => undefined);
 
     let raw = '';
     for (const route of ROUTES) {
@@ -231,7 +259,7 @@ export function InviteJoinPrompt() {
     setError(`${t('invite_join_error')}${reason ? ` (${reason})` : ''}`);
   };
 
-  if (!token) return null;
+  if (!token || !userId || tokenOwner !== userId) return null;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={dismiss}>

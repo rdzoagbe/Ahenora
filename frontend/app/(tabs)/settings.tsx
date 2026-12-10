@@ -53,6 +53,7 @@ import { Card, Chevron, Divider, IconTile, MiniRow, NavRow, ScreenHeader, StatBo
 import { useStore } from '../../src/store';
 import { openReview } from '../../src/reviewPrompt';
 import { api, reportPushFailure, Card as CardType, Entitlements, FamilyInvite, FamilyMember, NotificationSettings } from '../../src/api';
+import { isParentRole } from '../../src/household';
 import { joinUrl } from '../../src/inviteShare';
 import { LANG_NAMES } from '../../src/i18n';
 import { personTone } from '../../src/homeFamily';
@@ -62,6 +63,7 @@ import { BUILD_TAG } from '../../src/buildInfo';
 import { requestWebPush } from '../../src/webpush';
 import { logger } from '../../src/logger';
 import { apiErrorText } from '../../src/apiError';
+import { inviteRefusalText } from '../../src/inviteRefusal';
 import { SundayBriefModal } from '../../src/components/SundayBriefModal';
 import { SECTION_ART } from '../../src/sectionArt';
 
@@ -125,9 +127,9 @@ function HubRow({ styles, ui, testID, icon, title, sub, value, open, onPress }: 
         {/* Two lines, not one: "Household and co-parents" beside "1 adult · 1 child"
             must not become "Household and co…" to make room for its value. */}
         <Text style={styles.hubTitle} numberOfLines={2}>{title}</Text>
-        {sub ? <Text style={styles.hubSub} numberOfLines={1}>{sub}</Text> : null}
+        {sub ? <Text style={styles.hubSub} numberOfLines={2}>{sub}</Text> : null}
       </View>
-      {value ? <Text style={styles.hubValue} numberOfLines={1}>{value}</Text> : null}
+      {value ? <Text style={styles.hubValue} numberOfLines={2}>{value}</Text> : null}
       {open === undefined ? <ChevronRight color={ui.muted} size={18} /> : <Chevron open={open} />}
     </PressScale>
   );
@@ -335,7 +337,7 @@ export default function Settings() {
   const coParents = useMemo(
     () => members.filter((m) => {
       const role = m.role?.toLowerCase() || '';
-      return m.has_account && (role === 'parent' || role === 'co-parent');
+      return m.has_account && isParentRole(role);
     }),
     [members],
   );
@@ -414,9 +416,8 @@ export default function Settings() {
               await api.completeInvite(invite.invite_id);
               showToast(t('set_invite_add_now_done'), 'success');
               await load();
-            } catch (error: any) {
-              const detail = String(error?.message || '').match(/\{.*"detail"\s*:\s*"([^"]+)"/)?.[1];
-              showToast(detail || t('set_error'), 'error');
+            } catch (error) {
+              showToast(inviteRefusalText(error, t), 'error');
             }
           },
         },
@@ -920,8 +921,9 @@ export default function Settings() {
                                 <MiniRow
                                   initial={((invite.email || invite.label)?.[0] || '?').toUpperCase()}
                                   name={invite.email || invite.label || t('set_invite_link')}
-                                  sub={`${invite.relationship ? `${invite.relationship} · ` : ''}${t('set_invite')} · ${invite.status}`}
+                                  sub={`${invite.relationship ? `${invite.relationship} · ` : ''}${t('set_invite')} · ${t('set_invite_status_pending')}`}
                                 />
+                                <View style={styles.inviteActions}>
                                 {invite.email ? (
                                   <PressScale
                                     testID={`complete-invite-${invite.invite_id}`}
@@ -955,6 +957,7 @@ export default function Settings() {
                               accessibilityLabel={t('a11y_delete')} testID={`revoke-invite-${invite.invite_id}`} onPress={() => revokeInvite(invite)} style={styles.iconGhostBtn}>
                                   <Trash2 color={ui.danger} size={16} />
                                 </PressScale>
+                                </View>
                               </View>
                             ))}
                             <PressScale testID="invite-coparent" onPress={tryInviteCoparent} style={styles.expandAction}>
@@ -1595,7 +1598,7 @@ const createStyles = (ui: UIColors) => StyleSheet.create({
   hubRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 11 },
   hubTitle: { color: ui.text, fontFamily: 'Figtree_700Bold', fontSize: 15.5 },
   hubSub: { color: ui.muted, fontFamily: 'Figtree_500Medium', fontSize: 12.5, marginTop: 1 },
-  hubValue: { color: ui.muted, fontFamily: 'Figtree_600SemiBold', fontSize: 14, maxWidth: '42%' },
+  hubValue: { color: ui.muted, fontFamily: 'Figtree_600SemiBold', fontSize: 14, maxWidth: '42%', flexShrink: 1, textAlign: 'right' },
   inset: { paddingBottom: 8 },
   searchWrap: {
     flexDirection: 'row',
@@ -1622,7 +1625,10 @@ const createStyles = (ui: UIColors) => StyleSheet.create({
   expandBox: { paddingBottom: 10, gap: 2 },
   expandAction: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 10, paddingVertical: 12, borderRadius: 14, borderWidth: 1, borderColor: ui.line, backgroundColor: ui.soft },
   expandActionText: { color: ui.text, fontFamily: 'Figtree_800ExtraBold', fontSize: 14 },
-  inviteRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  // Name on its own line, the actions under it: side by side, three buttons
+  // left the address and role unreadable ("co…", or just "(" in French).
+  inviteRow: { gap: 8, paddingVertical: 4 },
+  inviteActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
   ghostBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderColor: ui.line, backgroundColor: ui.soft, borderRadius: 99, paddingHorizontal: 12, paddingVertical: 8 },
   historyBtnRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   historyDeleteBtn: { padding: 8, borderRadius: 99, borderWidth: 1, borderColor: ui.line, backgroundColor: ui.soft },

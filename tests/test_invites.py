@@ -44,6 +44,15 @@ class FakeColl:
     async def insert_one(self, doc):
         self.rows.append(dict(doc))
 
+    async def delete_many(self, q):
+        self.rows = [r for r in self.rows if not self._match(r, q)]
+
+    async def delete_one(self, q):
+        for i, r in enumerate(self.rows):
+            if self._match(r, q):
+                del self.rows[i]
+                return
+
     async def update_many(self, q, u):
         n = 0
         for r in self.rows:
@@ -289,7 +298,10 @@ class SignedInAccept(LoginJoinsFamily):
         self.assertEqual(fam_of["m_j"], "fam_main")
         self.assertEqual(fam_of["m_a"], "fam_main")
         self.assertEqual(fam_of["m_r2"], "fam_solo")
-        self.assertEqual(fam_of["m_w"], "fam_solo")
+        # Her own row in the household she left goes (full review, 2026-12-06):
+        # left there, it still listed her, and removing it later moved her out
+        # of the household she had joined.
+        self.assertNotIn("m_w", fam_of)
         # History follows the moved child.
         self.assertEqual(db["star_transactions"].rows[0]["family_id"], "fam_main")
 
@@ -419,9 +431,8 @@ class InviterCompletesJoin(LoginJoinsFamily):
         from fastapi import HTTPException
         with self.assertRaises(HTTPException):
             asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
-        auth = self._session(db, "u_wife")
-        asyncio.run(server._note_invite_seen_by_session(
-            db, db["family_invites"].rows[0], auth))
+        wife = dict(db["users"].rows[0])
+        asyncio.run(server.invites_for_me(x_seen="tok1", user=wife))
         self.assertEqual(db["family_invites"].rows[0]["seen_by_user_id"], "u_wife")
         res = asyncio.run(server.complete_family_invite("inv1", user=dict(self.ROLAND)))
         self.assertTrue(res["joined"])
@@ -429,13 +440,10 @@ class InviterCompletesJoin(LoginJoinsFamily):
     def test_only_the_invited_address_can_be_the_one_who_saw_it(self):
         db = self._db()
         server.get_db = lambda: db
-        inv = db["family_invites"].rows[0]
-        # Signed in, but as the inviter (not the invited address).
-        auth = self._session(db, "u_roland", raw="roland-token")
-        asyncio.run(server._note_invite_seen_by_session(db, inv, auth))
-        # No session at all, and a junk header.
-        asyncio.run(server._note_invite_seen_by_session(db, inv, ""))
-        asyncio.run(server._note_invite_seen_by_session(db, inv, "Bearer nope"))
+        # Signed in, but as the inviter (not the invited address), naming
+        # the invitation's own token.
+        roland = dict(db["users"].rows[1])
+        asyncio.run(server.invites_for_me(x_seen="tok1", user=roland))
         self.assertNotIn("seen_by_user_id", db["family_invites"].rows[0])
 
     def test_an_expired_or_revoked_invite_cannot_be_completed(self):

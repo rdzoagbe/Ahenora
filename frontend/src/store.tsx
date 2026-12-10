@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, Platform, useColorScheme } from 'react-native';
+import { clearStoredInvite } from './invite';
 import { api, User, tokenStore, Subscription, resetOfflineState, setUnauthorizedHandler, warmupBackend, isTeenModeError, isTokenUnreadable, kidMode, noteSignOut, reportLastSignOut, userForToken, forgetHouseholdOnDevice } from './api';
 
 // How long startup goes on asking a locked phone for the saved sign-in before
@@ -381,6 +382,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
 
     await tokenStore.clear();
+    // A pending invitation belongs to whoever opened its link; the next person
+    // to sign in on this device must not be offered it.
+    await clearStoredInvite().catch(() => undefined);
     // A shared or resold phone must not keep the last household's lists.
     await clearSnapshots().catch(() => undefined);
     resetOfflineState();
@@ -397,6 +401,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const deleteAccount = useCallback(async (data: { password?: string; confirm?: boolean }) => {
     await api.deleteAccount(data);
     await tokenStore.clear();
+    await clearStoredInvite().catch(() => undefined);
     // A deleted account is not a paused one — no "you're signed out" nudge.
     await cancelSignedOutReminder().catch(() => undefined);
     // A deleted account leaves nothing behind — including the welcome-back hint.
@@ -409,6 +414,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshUnreadChats = useCallback(() => {
+    // In kid mode the saved token is the child's, which the chat list refuses
+    // by design (kids read their notes elsewhere); skip the call, not the badge.
+    kidMode.isActive().catch(() => false).then((inKidMode) => {
+    if (inKidMode) return;
     api.chatThreads()
       .then((r) => setUnreadChats(r.threads.reduce((n, th) => n + (th.unread || 0), 0)))
       // Teens, helpers and signed-out users are refused this route by design;
@@ -418,6 +427,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       // badge on a flaky connection would quietly hide real messages, so the
       // last known count stands until a request actually succeeds.
       .catch((e: any) => { if (e?.status === 401 || e?.status === 403) setUnreadChats(0); });
+    });
   }, []);
 
   // On sign-in, and every time the app comes back to the foreground — the two

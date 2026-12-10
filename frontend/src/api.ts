@@ -2406,9 +2406,11 @@ export const api = {
       '/auth/request-password-reset', { method: 'POST', body: { email } }),
   resetPassword: (data: { email: string; code: string; new_password: string }) =>
     request<{ user: User; session_token: string }>('/auth/reset-password', { method: 'POST', body: data }),
-  sendEmailCode: () =>
-    request<{ ok: boolean; already_confirmed?: boolean; sent?: boolean; email_configured?: boolean }>(
-      '/auth/email/send-code', { method: 'POST' }),
+  // auto: the app's own send when the card first shows; the server then keeps
+  // a code that is still valid instead of replacing the one in the inbox.
+  sendEmailCode: (auto = false) =>
+    request<{ ok: boolean; already_confirmed?: boolean; sent?: boolean; kept?: boolean; email_configured?: boolean }>(
+      '/auth/email/send-code', auto ? { method: 'POST', body: { auto: true } } : { method: 'POST' }),
   confirmEmailCode: (code: string) =>
     request<{ ok: boolean; user: User }>('/auth/email/confirm', { method: 'POST', body: { code } }),
   logout: () => {
@@ -2943,12 +2945,17 @@ export const api = {
       /** The name older builds read. `who` is the same value, under a name that
        *  is true of a young child as well — kid-mode chores queue here too. */
       teen_name: string; who?: string;
+      /** What a kid-mode job is worth; absent for a finished task. */
+      stars?: number;
       completed_at: string | null;
     }[] }>('/family/teen-approvals'),
-  resolveTeenApproval: (cardId: string, approve: boolean, stars = 1) =>
-    request<{ ok: boolean; status: string }>(`/family/teen-approvals/${cardId}`, {
+  resolveTeenApproval: (cardId: string, approve: boolean, stars = 1) => {
+    // Approving pays stars, so the cached member list (the Stars tile) is stale.
+    cache.invalidate('familyMembers');
+    return request<{ ok: boolean; status: string }>(`/family/teen-approvals/${cardId}`, {
       method: 'POST', body: { approve, stars },
-    }),
+    }).finally(() => cache.invalidate('familyMembers'));
+  },
 
   // Teen mode — the only endpoints a teen account can reach.
   teenMe: () => request<{ user_id: string; name: string; email?: string; family_id: string; language: string; is_teen: true }>('/teen/me'),
@@ -3072,7 +3079,9 @@ export const api = {
   listRedemptions: (status?: Redemption['status']) =>
     request<Redemption[]>(`/redemptions${status ? `?status=${status}` : ''}`),
   fulfilRedemption: (id: string) => {
-    return request<Redemption>(`/redemptions/${id}/fulfil`, { method: 'POST' });
+    cache.invalidate('familyMembers');
+    return request<Redemption>(`/redemptions/${id}/fulfil`, { method: 'POST' })
+      .finally(() => cache.invalidate('familyMembers'));
   },
   cancelRedemption: (id: string) => {
     cache.invalidate('familyMembers');
