@@ -1651,7 +1651,7 @@ export default function Calendar() {
               <PressScale
                 testID="calendar-empty-sync"
                 accessibilityRole="button"
-                onPress={openImportPicker}
+                onPress={() => { setMorningNotice(false); openImportPicker(); }}
                 disabled={syncDisabled}
                 style={[styles.emptySyncBtn, syncDisabled && { opacity: 0.55 }]}
               >
