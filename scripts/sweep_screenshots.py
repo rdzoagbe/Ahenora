@@ -73,10 +73,16 @@ MODALS = [
     # a run — the section rendered only once one existed. Photographed from
     # here on, because a sheet nobody looks at is how that went unnoticed.
     ("calendar", [], "carpool-add", "carpool"),
-    ("calendar", [], "calendar-sync-card-button", "calendar-sync"),
+    # The import is offered once: inside the empty card on an empty day, at the
+    # foot of the screen otherwise. Whichever is showing opens the same sheet.
+    ("calendar", [], "css:[data-testid='calendar-sync-card-button'],[data-testid='calendar-empty-sync']",
+     "calendar-sync"),
     ("expenses", [], "exp-add-open", "add-expense"),
-    ("settings", ["settings-household-toggle"], "invite-coparent", "invite-coparent"),
-    ("settings", ["settings-household-toggle"], "invite-helper", "invite-helper"),
+    # Settings folds each group shut, so the household group is opened first,
+    # then its invitations row. Without the first tap both sheets were skipped
+    # on every run.
+    ("settings", ["settings-group-household", "settings-household-toggle"], "invite-coparent", "invite-coparent"),
+    ("settings", ["settings-group-household", "settings-household-toggle"], "invite-helper", "invite-helper"),
     # The Sunday brief is deliberately absent. It only renders for a household
     # with the weekly-brief entitlement, and the admin-household check the
     # sweep relies on is cached for 60s — so it is unreachable here for timing
@@ -237,7 +243,8 @@ async def shoot(browser, token, look, routes, scheme="light", extra_init="", mod
                     break
                 await page.locator(selector).first.click(timeout=4000)
                 await page.wait_for_timeout(900)
-            target = page.get_by_test_id(test_id)
+            target = (page.locator(test_id[4:]) if test_id.startswith("css:")
+                      else page.get_by_test_id(test_id))
             if await target.count() == 0:
                 skipped.append(f"{label} (no {test_id} on {route_name})")
                 continue

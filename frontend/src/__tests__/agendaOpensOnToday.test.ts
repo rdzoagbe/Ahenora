@@ -216,6 +216,15 @@ describe('the screen', () => {
     expect(screen).toContain('testID="calendar-empty-sync"');
   });
 
+  it('offers the import once on an empty day, not twice in a row', () => {
+    // The empty card carries its own import button, so the link at the foot
+    // (and the dot before custody) step aside while that card is showing.
+    expect(screen).toContain('const dayIsEmpty = !loading && shownGroups.length === 0 && earlierCount === 0;');
+    const foot = screen.slice(screen.indexOf('style={styles.quietLinks}'), screen.indexOf('testID="custody-setup"'));
+    expect(foot.match(/\{dayIsEmpty \? null : \(/g)).toHaveLength(2);
+    expect(foot).toContain('testID="calendar-sync-card-button"');
+  });
+
   it('reads an event out whole, since the time column is hidden from a screen reader', () => {
     expect(screen).toContain('accessibilityLabel={spoken}');
   });
