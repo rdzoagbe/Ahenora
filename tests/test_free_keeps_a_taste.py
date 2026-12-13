@@ -193,6 +193,27 @@ class TheTrialEndsInAThankYou(_Base):
         run(self.db["families"].update_one({"family_id": "fam1"}, {"$set": {"plan": "executive"}}))
         self.assertIsNone(self.sub()["trial_ended_at"])
 
+    def test_a_household_that_keeps_everything_is_not_told_it_is_on_free(self):
+        # A grandfathered family keeps the top plan's limits after its trial,
+        # so "You're on Free now" would be untrue for it.
+        ends = self.now - timedelta(days=1)
+        self.start_trial(ends - timedelta(days=14), ends)
+        run(self.db["families"].update_one({"family_id": "fam1"}, {"$set": {"grandfathered": True}}))
+        self.assertIsNone(self.sub()["trial_ended_at"])
+
+    def test_an_admin_household_is_not_told_it_is_on_free(self):
+        ends = self.now - timedelta(days=1)
+        self.start_trial(ends - timedelta(days=14), ends)
+        real = server.family_has_admin
+
+        async def yes(database, family_id):
+            return True
+        server.family_has_admin = yes
+        try:
+            self.assertIsNone(self.sub()["trial_ended_at"])
+        finally:
+            server.family_has_admin = real
+
     def test_the_recap_counts_only_what_happened_in_the_trial(self):
         started, ends = self.now - timedelta(days=15), self.now - timedelta(days=1)
         self.start_trial(started, ends)

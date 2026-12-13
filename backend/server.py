@@ -1934,8 +1934,12 @@ async def build_subscription(family_id: str):
     tastes = await free_tastes(database, family_id, limits)
     # A trial that ended recently, on a household that is on Free: the app
     # shows a thank-you with what the family used, once, in place of a wall.
+    # Never for a household the top limits apply to anyway (the testing
+    # window, an admin household, a grandfathered family): the card says
+    # "You're on Free now", and for them nothing went back to Free.
     trial_ended_at = None
-    if not trial and family.get("trial_used") and family.get("plan") in (None, "village"):
+    if (not trial and family.get("trial_used") and family.get("plan") in (None, "village")
+            and not (testing_window or admin_household or grandfathered)):
         ended = _coerce_dt(family.get("trial_ends_at"))
         if ended and ended <= utcnow() <= ended + timedelta(days=TRIAL_THANKS_DAYS):
             trial_ended_at = ended

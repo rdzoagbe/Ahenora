@@ -774,6 +774,8 @@ export default function Calendar() {
   );
   // What the timeline actually draws: the earlier ones only once asked for.
   const shownGroups = showEarlier ? [...earlierGroups, ...aheadGroups] : aheadGroups;
+  // Nothing on the chosen day, and nothing earlier to show: the empty card.
+  const dayIsEmpty = !loading && shownGroups.length === 0 && earlierCount === 0;
 
   // The seven days of the week the selection sits in, Sunday first.
   const weekDays = useMemo(() => {
@@ -1628,7 +1630,7 @@ export default function Calendar() {
 
           {loading ? (
             <ActivityIndicator color={ui.orange} style={{ marginTop: 30 }} />
-          ) : shownGroups.length === 0 && earlierCount === 0 ? (
+          ) : dayIsEmpty ? (
             <View style={styles.empty} testID="calendar-empty">
               <View style={styles.emptyIcon}>
                 <CalendarDays color={ui.muted} size={26} />
@@ -1649,7 +1651,7 @@ export default function Calendar() {
               <PressScale
                 testID="calendar-empty-sync"
                 accessibilityRole="button"
-                onPress={openImportPicker}
+                onPress={() => { setMorningNotice(false); openImportPicker(); }}
                 disabled={syncDisabled}
                 style={[styles.emptySyncBtn, syncDisabled && { opacity: 0.55 }]}
               >
@@ -1712,18 +1714,24 @@ export default function Calendar() {
           {/* Import and custody: two quiet links where a banner and a pill
               were. What a sync is doing is said under the calendar, above. */}
           <View style={styles.quietLinks}>
-            <PressScale
-              testID="calendar-sync-card-button"
-              accessibilityRole="button"
-              onPress={() => { setMorningNotice(false); openImportPicker(); }}
-              disabled={syncDisabled}
-              style={[styles.quietLink, syncDisabled && { opacity: 0.55 }]}
-            >
-              <Text style={styles.quietLinkText}>{syncing ? t('cal_syncing') : t('cal_import_short')}</Text>
-            </PressScale>
+            {/* An empty day already offers the import inside its own card,
+                right above; saying it twice in a row helps nobody. */}
+            {dayIsEmpty ? null : (
+              <PressScale
+                testID="calendar-sync-card-button"
+                accessibilityRole="button"
+                onPress={() => { setMorningNotice(false); openImportPicker(); }}
+                disabled={syncDisabled}
+                style={[styles.quietLink, syncDisabled && { opacity: 0.55 }]}
+              >
+                <Text style={styles.quietLinkText}>{syncing ? t('cal_syncing') : t('cal_import_short')}</Text>
+              </PressScale>
+            )}
             {isParent && !kidsHidden ? (
               <>
-                <Text style={styles.quietDot} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">·</Text>
+                {dayIsEmpty ? null : (
+                  <Text style={styles.quietDot} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">·</Text>
+                )}
                 <PressScale testID="custody-setup" accessibilityRole="button" onPress={openCustody} style={styles.quietLink}>
                   <Text style={styles.quietLinkText}>{t('custody_title')}</Text>
                 </PressScale>
