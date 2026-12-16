@@ -1,13 +1,13 @@
-fastapi==0.165.1
-opentelemetry-api>=1.44.0,!=1.46.0  # transitive via fastapi, which leaves it unbounded. 1.46.0 (2026-12-04 17:20 UTC) made opentelemetry._logs.get_logger() keyword-only after `name`; fastapi 0.165.0's native telemetry calls it positionally (fastapi/telemetry/_asgi.py), so EVERY request raised TypeError before reaching any of our code: a bare 500 with none of the security headers. 1.46.1, four hours later, takes the arguments positionally again, so only the one release is excluded and the line is not frozen. tests/test_security_headers.py (ThroughTheRealApp) is what notices if this ever recurs
-uvicorn==0.55.0
+fastapi==0.168.0
+opentelemetry-api!=1.46.0,>=1.46.1  # transitive via fastapi, which leaves it unbounded. 1.46.0 (2026-12-04 17:20 UTC) made opentelemetry._logs.get_logger() keyword-only after `name`; fastapi 0.165.0's native telemetry calls it positionally (fastapi/telemetry/_asgi.py), so EVERY request raised TypeError before reaching any of our code: a bare 500 with none of the security headers. 1.46.1, four hours later, takes the arguments positionally again, so only the one release is excluded and the line is not frozen. tests/test_security_headers.py (ThroughTheRealApp) is what notices if this ever recurs
+uvicorn==0.56.0
 cryptography>=51.0.1  # hard dependency of google-auth (id-token verification)
-pymongo==4.20.2  # transitive via motor; pinned deliberately so deploys don't drift
+pymongo==4.20.3  # transitive via motor; pinned deliberately so deploys don't drift
 pydantic>=2.14.4
 tzdata>=2026.6
 motor==3.7.1
 pytest>=9.2.0
-black>=26.10.1
+black>=26.12.0
 isort>=9.0.2
 flake8>=7.5.0
 mypy>=2.4.1
@@ -16,9 +16,9 @@ certifi>=2026.11.20  # the CA bundle requests/httpx/google-auth trust; 2026.10.1
 pandas>=3.1.2,<4  # the unbounded floor was already resolving 3.x on every deploy; now it says so, bounded against the next major
 numpy>=2.4.6  # transitive via pandas; floor pinned deliberately
 python-multipart>=0.0.34  # no import anywhere; FastAPI needs it for multipart uploads
-google-genai>=3.7.0,<4  # major capped: a new major moves defaults (3.0 moved the API to v1; server.py pins GEMINI_API_VERSION). Compare the scans' requests before raising it
+google-genai>=3.9.0,<4  # major capped: a new major moves defaults (3.0 moved the API to v1; server.py pins GEMINI_API_VERSION). Compare the scans' requests before raising it
 pillow>=13.0.0
-google-auth>=2.63.3
+google-auth>=2.63.5
 openpyxl>=3.1.5  # looks unused, is not: pd.read_excel(engine="openpyxl") passes it as a string
 python-docx>=1.2.0
 qrcode==8.3  # scripts/build_flyers.py; the flyer test rebuilds and compares. Pinned exactly: 8.3 (2026-12-16) drew the same link as a different pattern, so a floating floor turned the flyer test red on every fresh install. When this is raised, rerun scripts/build_flyers.py and commit docs/print with it
