@@ -31,18 +31,21 @@ function sourceFiles(dir: string, found: string[] = []): string[] {
   return found;
 }
 
-/** Imports or requires of the CSS entry, or of the parser packages themselves. */
-const FORBIDDEN = /(?:from\s+|require\(\s*|import\(\s*)['"](react-native-svg\/css|css-select|css-what|domutils)['"]/;
+/**
+ * Any quoted module name that reaches the CSS entry or the parser packages,
+ * however it is loaded: `from`, a bare `import '…'`, `require`, `import()`,
+ * `jest.requireActual`, a deep path, or a backtick string.
+ */
+const FORBIDDEN =
+  /['"`](?:react-native-svg\/(?:css|(?:src|lib\/[^'"`]*)\/css)|css-select|css-what|domutils)(?:\/[^'"`]*)?['"`]/;
 /** The CSS-only names; importing one from the main entry throws at render. */
 const CSS_NAMES = /\b(SvgCss|SvgCssUri|SvgWithCss|SvgWithCssUri|inlineStyles|LocalSvg|WithLocalSvg|loadLocalRawResource)\b/;
 
-function parts(version: string): number[] {
-  return version.split('.').map((n) => parseInt(n, 10));
-}
-
+/** True only for a plain x.y.z release at or above the floor; a prerelease fails. */
 function atLeast(version: string, floor: string): boolean {
-  const a = parts(version);
-  const b = parts(floor);
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
+  const a = version.split('.').map(Number);
+  const b = floor.split('.').map(Number);
   for (let i = 0; i < 3; i += 1) {
     if (a[i] !== b[i]) return a[i] > b[i];
   }
@@ -68,6 +71,34 @@ describe('the SVG CSS parser', () => {
     expect(offenders.map((f) => path.relative(ROOT, f))).toEqual([]);
   });
 
+  it('knows an import when it sees one', () => {
+    const caught = [
+      "import x from 'react-native-svg/css'",
+      "import 'react-native-svg/css'",
+      "import { SvgCss } from 'react-native-svg/css/index'",
+      "require('react-native-svg/src/css')",
+      "require('react-native-svg/lib/commonjs/css/css')",
+      'require(`css-select`)',
+      "jest.requireActual('css-what')",
+      "import('domutils/lib/index')",
+    ];
+    const allowed = [
+      "import { SvgXml } from 'react-native-svg'",
+      "import x from 'react-native-svg-transformer'",
+      "import y from 'css-selector-tokenizer'",
+    ];
+    expect(caught.filter((line) => !FORBIDDEN.test(line))).toEqual([]);
+    expect(allowed.filter((line) => FORBIDDEN.test(line))).toEqual([]);
+  });
+
+  it('refuses a prerelease or an old version', () => {
+    expect(atLeast('8.1.0', '8.1.0')).toBe(true);
+    expect(atLeast('4.1.2', '4.1.0')).toBe(true);
+    expect(atLeast('8.1.0-rc.1', '8.1.0')).toBe(false);
+    expect(atLeast('6.2.2', '8.1.0')).toBe(false);
+    expect(atLeast('', '4.1.0')).toBe(false);
+  });
+
   it('is installed at the patched versions', () => {
     const lock = JSON.parse(
       fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'),
@@ -78,9 +109,12 @@ describe('the SVG CSS parser', () => {
         ([key]) => key === `node_modules/${name}` || key.endsWith(`/node_modules/${name}`),
       );
       expect(copies.length).toBeGreaterThan(0);
-      for (const [key, entry] of copies) {
-        expect({ key, ok: atLeast(entry.version ?? '0.0.0', floor) }).toEqual({ key, ok: true });
-      }
+      // Every copy counts: a new package that brings its own css-select 5 would
+      // nest an unpatched copy, and that is a finding, not something to allow.
+      const unpatched = copies
+        .filter(([, entry]) => !atLeast(entry.version ?? '', floor))
+        .map(([key, entry]) => `${key}@${entry.version} is below ${floor}`);
+      expect(unpatched).toEqual([]);
     }
   });
 });
