@@ -17438,6 +17438,10 @@ async def admin_billing_events(user=Depends(require_user), limit: int = Query(de
 # offline-testable and carries no new install.
 # -----------------------------------------------------------------------------
 STRIPE_API_BASE = "https://api.stripe.com/v1"
+# What the hosted payment page calls the seller. Without it Stripe shows the
+# account's own business name, which belongs to a different product.
+STRIPE_CHECKOUT_NAME_FIELD = "branding_settings[display_name]"
+STRIPE_CHECKOUT_NAME = "Ahenora"
 # A Stripe subscription is live (Premium) in these statuses; anything else
 # (canceled, unpaid, incomplete_expired) is not.
 # past_due is Stripe still retrying a failed renewal: the plan stays while it
@@ -17753,16 +17757,27 @@ async def stripe_checkout(payload: dict = Body(default=None), user=Depends(requi
         form = [(k, v) for (k, v) in form if k != "customer_email"]
         form.append(("customer", family["stripe_customer_id"]))
 
-    def _create():
+    def _post(fields):
         try:
-            resp = requests.post(
+            return requests.post(
                 f"{STRIPE_API_BASE}/checkout/sessions",
-                data=form,
+                data=fields,
                 auth=(os.environ["STRIPE_SECRET_KEY"], ""),
                 timeout=20,
             )
         except requests.RequestException as exc:
             raise HTTPException(status_code=502, detail=f"Stripe request failed: {exc}")
+
+    def _create():
+        # The Stripe account is shared with other products, so its own name is
+        # not Ahenora's. Name the seller on the payment page ourselves.
+        resp = _post(form + [(STRIPE_CHECKOUT_NAME_FIELD, STRIPE_CHECKOUT_NAME)])
+        if resp.status_code == 400 and "branding_settings" in (resp.text or ""):
+            # Stripe refused the name field itself (an older API version on
+            # the key, say). A sale matters more than the heading: go without.
+            log.warning("Stripe refused the checkout display name; retrying without it: %s",
+                        resp.text[:300])
+            resp = _post(form)
         if resp.status_code >= 400:
             log.warning("Stripe checkout create failed %s: %s", resp.status_code, resp.text[:300])
             raise HTTPException(status_code=502, detail="Stripe could not start checkout")
