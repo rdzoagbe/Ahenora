@@ -247,6 +247,51 @@ class CheckoutSessionCreation(unittest.TestCase):
             self._checkout("lifetime")
         self.assertEqual(e.exception.status_code, 400)
 
+    def test_the_payment_page_names_ahenora_as_the_seller(self):
+        # The Stripe account is shared; its own name is another product's.
+        self._checkout("monthly")
+        self.assertEqual(self.captured["data"]["branding_settings[display_name]"], "Ahenora")
+
+    def test_a_refused_name_never_costs_a_sale(self):
+        calls = []
+
+        class Resp:
+            def __init__(self, code, text=""):
+                self.status_code, self.text = code, text
+
+            def json(self):
+                return {"id": "cs_2", "url": "https://checkout.stripe.com/c/cs_2"}
+
+        def fake_post(url, data=None, auth=None, timeout=None):
+            calls.append(dict(data))
+            if "branding_settings[display_name]" in calls[-1]:
+                return Resp(400, '{"error":{"message":"Received unknown parameter: branding_settings"}}')
+            return Resp(200)
+
+        server.requests.post = fake_post
+        out = self._checkout("monthly")
+        self.assertEqual(out["url"], "https://checkout.stripe.com/c/cs_2")
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("branding_settings[display_name]", calls[1])
+        self.assertEqual(calls[1]["line_items[0][price]"], "price_month")
+
+    def test_any_other_refusal_is_not_retried(self):
+        calls = []
+
+        class Resp:
+            status_code = 400
+            text = '{"error":{"message":"No such price"}}'
+
+        def fake_post(url, data=None, auth=None, timeout=None):
+            calls.append(1)
+            return Resp()
+
+        server.requests.post = fake_post
+        with self.assertRaises(server.HTTPException) as e:
+            self._checkout("monthly")
+        self.assertEqual(e.exception.status_code, 502)
+        self.assertEqual(len(calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
