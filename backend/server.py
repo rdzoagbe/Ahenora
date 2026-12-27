@@ -16087,6 +16087,31 @@ RC_STORES = {
 }
 
 
+def rc_subscription_for_product(subscriber: dict, product: Optional[str]) -> Optional[dict]:
+    """The subscription RevenueCat holds for a product, or None.
+
+    RevenueCat keys a subscriber's subscriptions by product identifier. A
+    Google Play event names the product with its base plan after a colon
+    ("duo:monthly"), and the REST answer may key the same subscription by the
+    part before it, so that spelling is tried second.
+
+    Only a Play subscription is accepted that way. The base plan is a Google
+    idea, and the same short name can belong to another store's product: taking
+    it would write "an iPhone paid" on a row an Android phone sent.
+    """
+    subs = (subscriber or {}).get("subscriptions") or {}
+    if not product or not isinstance(product, str) or not isinstance(subs, dict):
+        return None
+    row = subs.get(product)
+    if isinstance(row, dict):
+        return row
+    if ":" in product:
+        row = subs.get(product.split(":", 1)[0])
+        if isinstance(row, dict) and str(row.get("store") or "").strip().upper() == "PLAY_STORE":
+            return row
+    return None
+
+
 def rc_store_for_product(subscriber: dict, product: Optional[str]) -> Optional[str]:
     """Which store sold this subscription, read from the subscriptions block.
 
@@ -16096,9 +16121,8 @@ def rc_store_for_product(subscriber: dict, product: Optional[str]) -> Optional[s
     household whose purchase went missing, and so precisely the one worth
     knowing the platform of.
     """
-    subs = (subscriber or {}).get("subscriptions") or {}
-    row = subs.get(product) if product else None
-    if not isinstance(row, dict):
+    row = rc_subscription_for_product(subscriber, product)
+    if row is None:
         return None
     raw = str(row.get("store") or "").strip().upper()
     return RC_STORES.get(raw, raw or None)
@@ -17107,6 +17131,113 @@ async def replay_unmatched_billing(database: Any, secret: str = "") -> dict:
     return {"attempted": attempted, "resolved": resolved}
 
 
+# How many passes may ask RevenueCat about one unlabelled row before it is left
+# alone. A row RevenueCat cannot place today will not be placeable tomorrow
+# either, and a question repeated every six hours for ever is its own small
+# bill.
+BILLING_STORE_LABEL_TRIES = 5
+
+# A blank store, and nothing else. Every write below carries this, so a store
+# that arrived between the read and the write is never written over.
+_NO_STORE_YET = {"store": {"$in": [None, ""]}}
+
+
+async def label_billing_event_stores(database: Any, secret: str = "") -> dict:
+    """Give the old rows the store they were bought through.
+
+    The store was first written down on 2026-09-22. Every purchase recorded
+    before that has none, and the admin screen counts those as "Unknown store"
+    : thirty-six of them when Roland asked where they came from. RevenueCat
+    still knows: its subscriber record names the store, and whether the
+    purchase was a test one, for every product that subscriber holds or held.
+
+    So each row without a store is looked up once per customer and labelled.
+    What it deliberately does not do:
+
+      * it never touches a household or a plan. It writes on billing_events
+        rows only, and only the fields that were blank;
+      * it never guesses. A row with nobody to ask about, or a product
+        RevenueCat does not list for that customer, stays "unknown", which is
+        the truth, and is left alone after a few answers that said so;
+      * it never overwrites. A store or a test mark the provider sent at the
+        time is what happened; this fills blanks and says it did
+        (`store_source`, `environment_source`), because the answer describes
+        the subscription as it stands today, not the event as it arrived;
+      * it never calls a purchase that reached nobody a test. That mark takes
+        a row out of the "reached nobody" count and out of the replay, and an
+        answer about today is not enough to stop looking for somebody's money.
+        Only a row that did reach its household can be marked test or real.
+
+    A card payment needs no question: Stripe is the store. No answer from
+    RevenueCat (it is down, the key is wrong) is not an answer: the row keeps
+    its tries and is asked about again on the next pass.
+    """
+    secret = secret or os.environ.get("REVENUECAT_SECRET_KEY", "")
+    now = utcnow()
+    labelled = asked = 0
+    answers: dict = {}
+    rows = [r async for r in database["billing_events"].find({}, {"_id": 0})]
+    for ev in rows:
+        try:
+            if ev.get("store") or not ev.get("event_id"):
+                continue
+            mine = {"event_id": ev["event_id"], **_NO_STORE_YET}
+            source = str(ev.get("source") or "").strip().lower()
+            if source == "stripe":
+                await database["billing_events"].update_one(
+                    mine, {"$set": {"store": "STRIPE", "store_source": "source",
+                                    "store_labelled_at": now}})
+                labelled += 1
+                continue
+            if str(ev.get("event_type") or "").strip().upper() == "TEST":
+                # A dashboard ping was sold by no store. Blank is its answer.
+                continue
+            try:
+                tries = int(ev.get("store_label_tries") or 0)
+            except (TypeError, ValueError):
+                tries = 0
+            if tries >= BILLING_STORE_LABEL_TRIES:
+                continue
+            uid, product = ev.get("app_user_id"), ev.get("product_id")
+            if not (isinstance(uid, str) and uid and isinstance(product, str) and product):
+                # Nobody, or nothing, to ask about. Settled in one go.
+                await database["billing_events"].update_one(
+                    mine, {"$set": {"store_label_tries": BILLING_STORE_LABEL_TRIES}})
+                continue
+            if not secret:
+                # No key is a state of the server, not of the row.
+                continue
+            if uid not in answers:
+                asked += 1
+                try:
+                    data = await _fetch_rc_subscriber(uid, secret)
+                    answers[uid] = (data or {}).get("subscriber") or {}
+                except HTTPException as e:
+                    log.info("billing store label: no answer for one id (status %s)",
+                             e.status_code)
+                    answers[uid] = None
+            subscriber = answers[uid]
+            if subscriber is None:
+                continue
+            sub = rc_subscription_for_product(subscriber, product)
+            store = rc_store_for_product(subscriber, product) if sub else None
+            if not sub or not store:
+                await database["billing_events"].update_one(
+                    mine, {"$set": {"store_label_tries": tries + 1}})
+                continue
+            changes = {"store": store, "store_source": "revenuecat_lookup",
+                       "store_labelled_at": now}
+            if (ev.get("matched") and not ev.get("environment")
+                    and isinstance(sub.get("is_sandbox"), bool)):
+                changes["environment"] = "SANDBOX" if sub["is_sandbox"] else "PRODUCTION"
+                changes["environment_source"] = "revenuecat_lookup"
+            await database["billing_events"].update_one(mine, {"$set": changes})
+            labelled += 1
+        except Exception as e:  # one odd row must not cost the rows after it
+            log.info("billing store label: one row skipped (%s)", type(e).__name__)
+    return {"labelled": labelled, "asked": asked}
+
+
 # A heartbeat for the only loop that handles money. Without it, "is the
 # sweep running?" could not be answered from inside the app, and the loop
 # used to sleep a full interval (six hours) BEFORE its first pass — so a
@@ -17139,6 +17270,11 @@ async def _billing_sweep_loop():
             # household reads free on its behalf and no candidate list contains
             # it. Retried here, on the same cadence.
             await replay_unmatched_billing(get_db())
+            # And the rows recorded without a store: everything before it was
+            # written down, and the odd later repair RevenueCat named none
+            # for. Bounded: one question per customer per pass, and none once
+            # the rows are labelled or settled.
+            await label_billing_event_stores(get_db())
             _billing_sweep_state["last_error"] = None
         except Exception as e:  # a pass must never kill the loop
             log.warning("billing sweep pass failed: %s", type(e).__name__)
