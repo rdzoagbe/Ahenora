@@ -252,6 +252,49 @@ class CheckoutSessionCreation(unittest.TestCase):
         self._checkout("monthly")
         self.assertEqual(self.captured["data"]["branding_settings[display_name]"], "Ahenora")
 
+    def test_the_customer_pays_the_price_the_app_showed(self):
+        # Managed Payments made Stripe the seller and added VAT on top of the
+        # advertised price. Every checkout says no to it.
+        self._checkout("monthly")
+        self.assertEqual(self.captured["data"]["managed_payments[enabled]"], "false")
+
+    def test_the_retry_without_a_name_still_refuses_tax_on_top(self):
+        calls = []
+
+        class Resp:
+            def __init__(self, code, text=""):
+                self.status_code, self.text = code, text
+
+            def json(self):
+                return {"id": "cs_3", "url": "https://checkout.stripe.com/c/cs_3"}
+
+        def fake_post(url, data=None, auth=None, timeout=None):
+            calls.append(dict(data))
+            if "branding_settings[display_name]" in calls[-1]:
+                return Resp(400, "unknown parameter: branding_settings")
+            return Resp(200)
+
+        server.requests.post = fake_post
+        self._checkout("monthly")
+        self.assertEqual(calls[1]["managed_payments[enabled]"], "false")
+
+    def test_a_refusal_of_that_setting_is_never_worked_around(self):
+        calls = []
+
+        class Resp:
+            status_code = 400
+            text = '{"error":{"message":"Received unknown parameter: managed_payments"}}'
+
+        def fake_post(url, data=None, auth=None, timeout=None):
+            calls.append(dict(data))
+            return Resp()
+
+        server.requests.post = fake_post
+        with self.assertRaises(server.HTTPException) as e:
+            self._checkout("monthly")
+        self.assertEqual(e.exception.status_code, 502)
+        self.assertTrue(all(c.get("managed_payments[enabled]") == "false" for c in calls))
+
     def test_a_refused_name_never_costs_a_sale(self):
         calls = []
 
