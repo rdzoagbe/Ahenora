@@ -17442,6 +17442,8 @@ STRIPE_API_BASE = "https://api.stripe.com/v1"
 # account's own business name, which belongs to a different product.
 STRIPE_CHECKOUT_NAME_FIELD = "branding_settings[display_name]"
 STRIPE_CHECKOUT_NAME = "Ahenora"
+# Ahenora sells in its own name at the price it shows; see stripe_checkout.
+STRIPE_MANAGED_PAYMENTS_FIELD = "managed_payments[enabled]"
 # A Stripe subscription is live (Premium) in these statuses; anything else
 # (canceled, unpaid, incomplete_expired) is not.
 # past_due is Stripe still retrying a failed renewal: the plan stays while it
@@ -17749,6 +17751,12 @@ async def stripe_checkout(payload: dict = Body(default=None), user=Depends(requi
         ("success_url", f"{app_url}/pricing?checkout=success"),
         ("cancel_url", f"{app_url}/pricing?checkout=cancel"),
         ("allow_promotion_codes", "true"),
+        # The price the app shows is the whole price the customer pays. With
+        # Managed Payments on, Stripe becomes the seller and adds VAT on top
+        # (1.99 became 2.39), which is not what the pricing page promised.
+        # Deliberately no retry without it: a refused checkout is visible,
+        # an overcharge is not.
+        (STRIPE_MANAGED_PAYMENTS_FIELD, "false"),
     ]
     if user.get("email"):
         form.append(("customer_email", user["email"]))
