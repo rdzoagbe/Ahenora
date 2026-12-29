@@ -5200,6 +5200,7 @@ INDEXES = {
     "event_candidates": ["family_id"],
     "expenses": ["family_id", "expense_id"],
     "gift_pots": ["family_id", "pot_id"],
+    "year_goals": ["family_id", "goal_id"],
     "handoff_notes": ["family_id", "note_id"],
     "meal_plans_saved": ["plan_id"],
     "meals": ["family_id", "meal_id"],
@@ -6995,6 +6996,8 @@ _FAMILY_SCOPED_COLLECTIONS = (
     # somebody's data, and a deletion that skips them is the exact failure
     # this list exists to prevent. Erring long is free.
     "star_transactions", "templates", "vault", "expense_settlements", "gift_pots",
+    # Goals for the year: a household's own words about what it hopes for.
+    "year_goals",
     "santa_draws",
     # Added after a review found them missing from BOTH deletion paths. Every
     # one carries family_id and every one is personal content:
@@ -8643,6 +8646,7 @@ async def export_my_data(include_files: bool = False, user=Depends(require_user)
         "routines": await household_rows("routines", public_routine),
         "chores": await household_rows("chores", public_chore),
         "turns": await household_rows("turns", public_turn),
+        "year_goals": [] if fresh.get("is_helper") else await household_rows("year_goals", public_year_goal),
         "recently_deleted": recently_deleted,
     }
 
@@ -9227,6 +9231,8 @@ async def delete_family_member(member_id: str, user=Depends(require_full_member)
     # Everything that was only ever this child's goes with them.
     for collection in ("star_transactions", "redemptions", "allowances", "allowance_txns"):
         await database[collection].delete_many({"member_id": member_id, "family_id": family_id})
+    # Their own goals for the year go too; the family's shared ones stay.
+    await database["year_goals"].delete_many({"owner_member_id": member_id, "family_id": family_id})
 
     # Shared things stay, but must stop pointing at somebody who is gone. A
     # chore left holding a dead member id rendered as a raw "member_a3f9…" on
@@ -18252,11 +18258,14 @@ async def weekly_brief(user=Depends(require_user)):
         return {"brief": brief, "generated_at": iso(utcnow()),
                 "written_by_ai": False}
 
+    # The year's goals, in one line, so the brief can say how the year is going.
+    goals_line = await year_goals_brief_line(database, user)
+
     prompt = f"""
 Write a warm, premium household chief-of-staff weekly brief in under 180 words.
 Summarize priorities, likely bottlenecks, and one concrete action step.
 Open items:
-{chr(10).join(lines)}
+{chr(10).join(lines)}{goals_line}
 """.strip()
 
     # `written_by_ai` is the honest part. When the model cannot answer, this
@@ -20253,6 +20262,321 @@ async def settle_up(user=Depends(require_full_member)):
         "created_at": utcnow(),
     })
     return await compute_settlement(database, user["family_id"], me)
+
+
+# -----------------------------------------------------------------------------
+# Goals for the year — what the family, and each person in it, wants to have
+# achieved by December. Free on every plan.
+# -----------------------------------------------------------------------------
+# The thing people write down in the last days of December and lose by March.
+# A goal belongs to one person or to everyone ("together"), may be broken into
+# a few steps, and ends with somebody saying "we did it". It is not a habit
+# tracker: nothing here counts weeks.
+#
+# Every goal is visible to the whole household (the parents; a helper sees
+# none of it). Roland chose that on 2026-12-29 over private goals.
+
+# The feature opens at midnight on 1 January 2027 in Paris, where the app's
+# households are. Before that every route below answers as if the feature did
+# not exist, except to an admin household, which previews it. The app ships
+# before the date; this is the switch.
+YEAR_GOALS_OPEN_AT = datetime(2026, 12, 31, 23, 0, tzinfo=timezone.utc)
+# The server's list of routes (/openapi.json) is public. These stay off it
+# until the feature is open, so the list does not announce it early. Decided
+# when the server starts; the first deploy after the date puts them on.
+YEAR_GOALS_LISTED = datetime.now(timezone.utc) >= YEAR_GOALS_OPEN_AT
+YEAR_GOALS_FIRST_YEAR = 2027
+MAX_YEAR_GOALS_PER_OWNER = 5
+MAX_YEAR_GOAL_STEPS = 8
+YEAR_GOAL_TEXT_LEN = 80
+
+
+class YearGoalStepIn(BaseModel):
+    # Present when the step already exists: its tick survives an edit.
+    step_id: Optional[str] = None
+    text: str = ""
+
+
+class YearGoalIn(BaseModel):
+    year: Optional[int] = None
+    # None is "together": the whole family's goal.
+    owner_member_id: Optional[str] = None
+    title: str = ""
+    steps: List[YearGoalStepIn] = Field(default_factory=list)
+    target_month: Optional[int] = Field(default=None, ge=1, le=12)
+
+
+class YearGoalEditIn(BaseModel):
+    title: Optional[str] = None
+    steps: Optional[List[YearGoalStepIn]] = None
+    target_month: Optional[int] = Field(default=None, ge=1, le=12)
+    # target_month=None cannot mean both "leave it" and "clear it".
+    clear_target_month: bool = False
+
+
+class YearGoalStepDoneIn(BaseModel):
+    done: bool = True
+
+
+class YearGoalAchievedIn(BaseModel):
+    achieved: bool = True
+
+
+async def year_goals_open_for(database, user: dict) -> bool:
+    if utcnow() >= YEAR_GOALS_OPEN_AT:
+        return True
+    return is_admin_user(user) or await family_has_admin(database, user.get("family_id"))
+
+
+async def _require_year_goals(database, user: dict) -> None:
+    if not await year_goals_open_for(database, user):
+        raise HTTPException(404, "Not found")
+
+
+def year_goal_year(requested: Optional[int]) -> int:
+    """The year a request is about. The phone asks for its own calendar year,
+    which around midnight on 31 December is not the server's, so next year is
+    accepted through December and last year always (the look back)."""
+    now = utcnow()
+    allowed = {now.year - 1, now.year}
+    if now.month == 12:
+        allowed.add(now.year + 1)
+    year = requested if requested in allowed else now.year
+    return max(year, YEAR_GOALS_FIRST_YEAR)
+
+
+def _year_goal_text(raw) -> str:
+    return sanitize_message_text(str(raw or ""), YEAR_GOAL_TEXT_LEN).replace("\n", " ").strip()
+
+
+def _year_goal_steps(incoming, existing=None) -> list:
+    """The steps as they will be stored. A step that keeps its id keeps its
+    tick; blank ones are dropped; the list stops at MAX_YEAR_GOAL_STEPS."""
+    known = {s.get("step_id"): s for s in (existing or [])}
+    out, seen = [], set()
+    for item in incoming or []:
+        text = _year_goal_text(item.text)
+        if not text:
+            continue
+        old = known.get(item.step_id) if item.step_id and item.step_id not in seen else None
+        if old:
+            seen.add(item.step_id)
+            out.append({**old, "text": text})
+        else:
+            out.append({"step_id": new_id("gs"), "text": text, "done": False, "done_at": None})
+        if len(out) >= MAX_YEAR_GOAL_STEPS:
+            break
+    return out
+
+
+def public_year_goal(goal: dict) -> dict:
+    steps = goal.get("steps") or []
+    return {
+        "goal_id": goal["goal_id"],
+        "year": goal.get("year"),
+        "owner_member_id": goal.get("owner_member_id"),
+        "title": goal.get("title") or "",
+        "steps": [{"step_id": s.get("step_id"), "text": s.get("text") or "",
+                   "done": bool(s.get("done")), "done_at": iso(s.get("done_at"))}
+                  for s in steps],
+        "steps_done": sum(1 for s in steps if s.get("done")),
+        "target_month": goal.get("target_month"),
+        "status": "achieved" if goal.get("status") == "achieved" else "open",
+        "achieved_at": iso(goal.get("achieved_at")),
+        "created_at": iso(goal.get("created_at")),
+    }
+
+
+async def _year_goals_of(database, family_id: str, year: int) -> list:
+    # Filtered in Python: fake_mongo is not trusted with every operator, and a
+    # household has a few dozen of these at most.
+    rows = [g async for g in database["year_goals"].find({"family_id": family_id}, {"_id": 0})
+            if g.get("year") == year]
+    rows.sort(key=lambda g: _coerce_dt(g.get("created_at")) or _OLDEST_DT)
+    return rows
+
+
+async def year_goals_brief_line(database, user: dict) -> str:
+    """One line about the year's goals for the weekly brief's prompt, or "".
+
+    Empty before the feature opens, for a helper, and for a household with no
+    goals. It never raises: the brief degrades, it does not fail, and a line
+    about goals is not worth a 500. The titles are cleaned for a prompt here,
+    because they are stored as plain text and this is where they meet a model.
+    """
+    try:
+        if user.get("is_helper") or not await year_goals_open_for(database, user):
+            return ""
+        goals = await _year_goals_of(database, user["family_id"], year_goal_year(None))
+        if not goals:
+            return ""
+        still_open = [sanitize_user_text(g.get("title") or "", YEAR_GOAL_TEXT_LEN)
+                      for g in goals if g.get("status") != "achieved"]
+        line = f"\nGoals for the year: {len(goals) - len(still_open)} of {len(goals)} achieved."
+        named = [t for t in still_open if t][:5]
+        if named:
+            line += f" Still open: {'; '.join(named)}."
+        return line + " Mention them in one sentence."
+    except Exception as exc:  # noqa: BLE001 — see the docstring
+        log.warning("year goals line for the brief failed: %s", exc)
+        return ""
+
+
+async def _year_goal_or_404(database, family_id: str, goal_id: str) -> dict:
+    goal = await database["year_goals"].find_one(
+        {"goal_id": goal_id, "family_id": family_id}, {"_id": 0})
+    if not goal:
+        raise HTTPException(404, "Goal not found")
+    return goal
+
+
+@app.get("/api/year-goals", include_in_schema=YEAR_GOALS_LISTED)
+async def list_year_goals(year: Optional[int] = None, user=Depends(require_full_member)):
+    database = get_db()
+    the_year = year_goal_year(year)
+    if not await year_goals_open_for(database, user):
+        return {"available": False, "year": the_year, "goals": [],
+                "max_per_owner": MAX_YEAR_GOALS_PER_OWNER, "max_steps": MAX_YEAR_GOAL_STEPS}
+    goals = await _year_goals_of(database, user["family_id"], the_year)
+    return {"available": True, "year": the_year,
+            "goals": [public_year_goal(g) for g in goals],
+            "max_per_owner": MAX_YEAR_GOALS_PER_OWNER, "max_steps": MAX_YEAR_GOAL_STEPS}
+
+
+@app.post("/api/year-goals", include_in_schema=YEAR_GOALS_LISTED)
+async def create_year_goal(payload: YearGoalIn, user=Depends(require_full_member)):
+    database = get_db()
+    await _require_year_goals(database, user)
+    family_id = user["family_id"]
+    title = _year_goal_text(payload.title)
+    if not title:
+        raise HTTPException(400, "A goal needs a few words.")
+    owner = payload.owner_member_id or None
+    if owner:
+        member = await database["family_members"].find_one(
+            {"member_id": owner, "family_id": family_id}, {"_id": 0})
+        if not member:
+            raise HTTPException(404, "Member not found")
+    year = year_goal_year(payload.year)
+    # The limit is the point: five things a person means, not thirty they list.
+    mine = [g for g in await _year_goals_of(database, family_id, year)
+            if (g.get("owner_member_id") or None) == owner]
+    if len(mine) >= MAX_YEAR_GOALS_PER_OWNER:
+        raise HTTPException(409, "goal_limit")
+    now = utcnow()
+    doc = {
+        "goal_id": new_id("goal"),
+        "family_id": family_id,
+        "year": year,
+        "owner_member_id": owner,
+        "title": title,
+        "steps": _year_goal_steps(payload.steps),
+        "target_month": payload.target_month,
+        "status": "open",
+        "achieved_at": None,
+        # Bumped by every write, so two parents ticking different steps at
+        # once cannot overwrite each other from a stale copy.
+        "rev": 0,
+        "created_by_user_id": user["user_id"],
+        "created_at": now,
+        "updated_at": now,
+    }
+    await database["year_goals"].insert_one(doc)
+    # Two parents adding at the same second both pass the count above. Counted
+    # again with this goal in: whichever landed past the limit is taken back.
+    now_there = await _year_goals_of(database, family_id, year)
+    mine = sorted((g for g in now_there if (g.get("owner_member_id") or None) == owner),
+                  key=lambda g: (_coerce_dt(g.get("created_at")) or _OLDEST_DT, g["goal_id"]))
+    if doc["goal_id"] not in [g["goal_id"] for g in mine[:MAX_YEAR_GOALS_PER_OWNER]]:
+        await database["year_goals"].delete_one({"goal_id": doc["goal_id"], "family_id": family_id})
+        raise HTTPException(409, "goal_limit")
+    return public_year_goal(doc)
+
+
+async def _rewrite_year_goal(database, user: dict, goal_id: str, change) -> dict:
+    """Read the goal, let `change` return the fields to set, and write only if
+    nobody else wrote in between."""
+    for _ in range(6):
+        goal = await _year_goal_or_404(database, user["family_id"], goal_id)
+        fields = change(goal)
+        if not fields:
+            return public_year_goal(goal)
+        result = await database["year_goals"].update_one(
+            {"goal_id": goal_id, "family_id": user["family_id"], "rev": goal.get("rev", 0)},
+            {"$set": {**fields, "updated_at": utcnow()}, "$inc": {"rev": 1}})
+        if result.matched_count:
+            return public_year_goal({**goal, **fields})
+    raise HTTPException(409, "Please try again.")
+
+
+@app.patch("/api/year-goals/{goal_id}", include_in_schema=YEAR_GOALS_LISTED)
+async def edit_year_goal(goal_id: str, payload: YearGoalEditIn, user=Depends(require_full_member)):
+    database = get_db()
+    await _require_year_goals(database, user)
+
+    def change(goal):
+        fields = {}
+        if payload.title is not None:
+            title = _year_goal_text(payload.title)
+            if not title:
+                raise HTTPException(400, "A goal needs a few words.")
+            fields["title"] = title
+        if payload.steps is not None:
+            fields["steps"] = _year_goal_steps(payload.steps, goal.get("steps"))
+        if payload.clear_target_month:
+            fields["target_month"] = None
+        elif payload.target_month is not None:
+            fields["target_month"] = payload.target_month
+        return fields
+
+    return await _rewrite_year_goal(database, user, goal_id, change)
+
+
+@app.post("/api/year-goals/{goal_id}/steps/{step_id}", include_in_schema=YEAR_GOALS_LISTED)
+async def tick_year_goal_step(goal_id: str, step_id: str, payload: YearGoalStepDoneIn,
+                              user=Depends(require_full_member)):
+    database = get_db()
+    await _require_year_goals(database, user)
+
+    def change(goal):
+        steps = [dict(s) for s in (goal.get("steps") or [])]
+        step = next((s for s in steps if s.get("step_id") == step_id), None)
+        if not step:
+            raise HTTPException(404, "Step not found")
+        if bool(step.get("done")) == payload.done:
+            return {}
+        step["done"] = payload.done
+        step["done_at"] = utcnow() if payload.done else None
+        return {"steps": steps}
+
+    return await _rewrite_year_goal(database, user, goal_id, change)
+
+
+@app.post("/api/year-goals/{goal_id}/achieved", include_in_schema=YEAR_GOALS_LISTED)
+async def mark_year_goal_achieved(goal_id: str, payload: YearGoalAchievedIn,
+                                  user=Depends(require_full_member)):
+    """Achieved is said, not computed: a goal with every step ticked is still
+    open until somebody says so, and one with no steps can be achieved."""
+    database = get_db()
+    await _require_year_goals(database, user)
+
+    def change(goal):
+        was = goal.get("status") == "achieved"
+        if was == payload.achieved:
+            return {}
+        return {"status": "achieved" if payload.achieved else "open",
+                "achieved_at": utcnow() if payload.achieved else None}
+
+    return await _rewrite_year_goal(database, user, goal_id, change)
+
+
+@app.delete("/api/year-goals/{goal_id}", include_in_schema=YEAR_GOALS_LISTED)
+async def delete_year_goal(goal_id: str, user=Depends(require_full_member)):
+    database = get_db()
+    await _require_year_goals(database, user)
+    await _year_goal_or_404(database, user["family_id"], goal_id)
+    await database["year_goals"].delete_one({"goal_id": goal_id, "family_id": user["family_id"]})
+    return {"ok": True}
 
 
 # -----------------------------------------------------------------------------

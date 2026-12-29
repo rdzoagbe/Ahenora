@@ -243,6 +243,7 @@ function RootNavigator() {
         <Stack.Screen name="member" />
         <Stack.Screen name="conversation" />
         <Stack.Screen name="gift-pot" />
+        <Stack.Screen name="goals" />
         <Stack.Screen name="history" />
         <Stack.Screen name="trash" />
         <Stack.Screen name="pot/[token]" />
