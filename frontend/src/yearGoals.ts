@@ -75,3 +75,14 @@ export function goalYear(now: Date = new Date()): number {
 export function monthName(month: number, locale: string): string {
   return new Date(2027, month - 1, 15).toLocaleDateString(locale, { month: 'long' });
 }
+
+/** "7 goals · 2 achieved", with the singular each language needs. */
+export function goalsLine(
+  total: number,
+  achieved: number,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  const goals = total === 1 ? t('yg_count_one') : t('yg_count', { n: total });
+  const done = achieved === 1 ? t('yg_achieved_one') : t('yg_achieved_n', { n: achieved });
+  return `${goals} · ${done}`;
+}

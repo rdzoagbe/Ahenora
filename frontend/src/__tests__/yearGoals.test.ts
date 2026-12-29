@@ -1,4 +1,5 @@
-import { cleanSteps, goalProgress, goalYear, goalsSummary, groupGoals, hasRoom, monthName } from '../yearGoals';
+import { translate } from '../i18n';
+import { cleanSteps, goalsLine, goalProgress, goalYear, goalsSummary, groupGoals, hasRoom, monthName } from '../yearGoals';
 import type { YearGoal } from '../api';
 
 const goal = (over: Partial<YearGoal>): YearGoal => ({
@@ -55,6 +56,17 @@ describe('goals for the year', () => {
     expect(goalYear(new Date(2026, 11, 30))).toBe(2027);
     expect(goalYear(new Date(2027, 5, 1))).toBe(2027);
     expect(goalYear(new Date(2028, 0, 1))).toBe(2028);
+  });
+
+  it('says one achieved in the singular, in every language', () => {
+    const line = (lang: 'en' | 'es' | 'fr' | 'de', total: number, done: number) =>
+      goalsLine(total, done, (k, p) => translate(lang, k, p));
+    expect(line('en', 7, 2)).toBe('7 goals · 2 achieved');
+    expect(line('en', 1, 1)).toBe('1 goal · 1 achieved');
+    expect(line('fr', 2, 1)).toBe('2 objectifs · 1 atteint');
+    expect(line('fr', 3, 2)).toBe('3 objectifs · 2 atteints');
+    expect(line('es', 2, 1)).toBe('2 objetivos · 1 logrado');
+    expect(line('de', 2, 1)).toBe('2 Ziele · 1 erreicht');
   });
 
   it('names a month in the reader\'s language', () => {

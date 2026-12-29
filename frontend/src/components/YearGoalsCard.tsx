@@ -6,7 +6,7 @@ import { ChevronRight, Target } from 'lucide-react-native';
 import { api, YearGoalsBoard } from '../api';
 import { logger } from '../logger';
 import { useStore } from '../store';
-import { goalYear, goalsSummary } from '../yearGoals';
+import { goalYear, goalsLine, goalsSummary } from '../yearGoals';
 import { PressScale } from './PressScale';
 import { ProgressBar, useUI } from './Kit';
 
@@ -38,7 +38,7 @@ export function YearGoalsCard() {
   const { total, achieved, pct } = goalsSummary(board.goals);
   const sub = total === 0
     ? t('yg_card_empty')
-    : `${total === 1 ? t('yg_count_one') : t('yg_count', { n: total })} · ${t('yg_achieved_n', { n: achieved })}`;
+    : goalsLine(total, achieved, t);
 
   return (
     <PressScale

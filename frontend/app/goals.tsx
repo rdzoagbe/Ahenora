@@ -14,7 +14,7 @@ import { useStore } from '../src/store';
 import { api, FamilyMember, YearGoal, YearGoalsBoard } from '../src/api';
 import { logger } from '../src/logger';
 import { localeFor } from '../src/utils/date';
-import { cleanSteps, goalProgress, goalYear, goalsSummary, groupGoals, hasRoom, monthName } from '../src/yearGoals';
+import { cleanSteps, goalProgress, goalYear, goalsLine, goalsSummary, groupGoals, hasRoom, monthName } from '../src/yearGoals';
 
 /**
  * Goals for the year: what the family together, and each person in it, wants
@@ -47,6 +47,7 @@ export default function GoalsRoute() {
   const [board, setBoard] = useState<YearGoalsBoard | null>(null);
   const [members, setMembers] = useState<FamilyMember[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -63,8 +64,10 @@ export default function GoalsRoute() {
       // A helper sees none of this, so a goal is never set for one.
       setMembers(m.filter((x) => x.standing !== 'helper'));
     } catch (e) {
+      // A refresh that fails keeps what is on screen (and any goal being
+      // typed). Only a first load that fails has nothing to show.
       logger.warn('year goals load failed', e);
-      setBoard(null);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -72,10 +75,12 @@ export default function GoalsRoute() {
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  // Not open yet (or a helper who followed a link here): there is nothing to show.
+  // Not open yet (or a helper who followed a link here): there is nothing to
+  // show, and the screen says nothing on the way out, not even its name.
   useEffect(() => {
-    if (!loading && (!board || !board.available)) goBack();
-  }, [loading, board, goBack]);
+    if (loading) return;
+    if (board ? !board.available : loadFailed) goBack();
+  }, [loading, loadFailed, board, goBack]);
 
   const goals = useMemo(() => board?.goals || [], [board]);
   const maxPer = board?.max_per_owner ?? 5;
@@ -149,16 +154,22 @@ export default function GoalsRoute() {
     }
   }, [draft, busy, goals, maxPer, maxSteps, year, put, failed, showToast, t, ownerName]);
 
-  const tick = useCallback(async (goal: YearGoal, stepId: string, done: boolean) => {
-    // Shown at once; put back if the server refuses.
-    put({
-      ...goal,
-      steps: goal.steps.map((s) => (s.step_id === stepId ? { ...s, done } : s)),
-      steps_done: goal.steps_done + (done ? 1 : -1),
-    });
-    try { put(await api.tickYearGoalStep(goal.goal_id, stepId, done)); }
-    catch (e) { put(goal); failed('tick step failed', e); }
-  }, [put, failed]);
+  const tick = useCallback(async (goalId: string, stepId: string, done: boolean) => {
+    // Shown at once, and put back if the server refuses. Only this one step
+    // is touched either way: two quick ticks answer in any order, and a
+    // whole-goal copy from the first would undo the second on screen.
+    const setStep = (value: boolean) => setBoard((b) => (b ? {
+      ...b,
+      goals: b.goals.map((g) => {
+        if (g.goal_id !== goalId) return g;
+        const steps = g.steps.map((s) => (s.step_id === stepId ? { ...s, done: value } : s));
+        return { ...g, steps, steps_done: steps.filter((s) => s.done).length };
+      }),
+    } : b));
+    setStep(done);
+    try { await api.tickYearGoalStep(goalId, stepId, done); }
+    catch (e) { setStep(!done); failed('tick step failed', e); }
+  }, [failed]);
 
   const setAchieved = useCallback(async (goal: YearGoal, achieved: boolean) => {
     setBusy(true);
@@ -213,7 +224,7 @@ export default function GoalsRoute() {
         <PressScale testID="goals-back" onPress={goBack} style={styles.backBtn} accessibilityRole="button" accessibilityLabel={t('back')}>
           <ChevronLeft color={ui.text} size={22} />
         </PressScale>
-        <Text style={styles.headTitle} accessibilityRole="header">{t('yg_title', { year })}</Text>
+        <Text style={styles.headTitle} accessibilityRole="header">{board?.available ? t('yg_title', { year }) : ''}</Text>
         <View style={styles.backBtn} />
       </View>
 
@@ -232,8 +243,7 @@ export default function GoalsRoute() {
         <ScrollView contentContainerStyle={styles.scroll}>
           <View style={styles.card} testID="goals-summary">
             <Text style={styles.summaryText}>
-              {summary.total === 1 ? t('yg_count_one') : t('yg_count', { n: summary.total })}
-              {' · '}{t('yg_achieved_n', { n: summary.achieved })}
+              {goalsLine(summary.total, summary.achieved, t)}
             </Text>
             <View style={{ marginTop: 10 }}><ProgressBar pct={summary.pct} /></View>
           </View>
@@ -295,7 +305,7 @@ export default function GoalsRoute() {
                   <PressScale
                     key={s.step_id}
                     testID={`goal-step-${s.step_id}`}
-                    onPress={() => tick(open, s.step_id, !s.done)}
+                    onPress={() => tick(open.goal_id, s.step_id, !s.done)}
                     style={styles.stepRow}
                     accessibilityRole="checkbox"
                     accessibilityState={{ checked: s.done }}
@@ -376,7 +386,7 @@ export default function GoalsRoute() {
                           : setDraft({ ...draft, ownerId: o.id }))}
                         style={[styles.chip, on && styles.chipOn, full && { opacity: 0.5 }]}
                         accessibilityRole="radio"
-                        accessibilityState={{ selected: on, disabled: full }}
+                        accessibilityState={{ checked: on, disabled: full }}
                       >
                         <Text style={[styles.chipText, on && styles.chipTextOn]}>{o.name}</Text>
                       </PressScale>
@@ -416,7 +426,7 @@ export default function GoalsRoute() {
                   onPress={() => setDraft({ ...draft, steps: draft.steps.filter((_, j) => j !== i) })}
                   style={styles.backBtn}
                   accessibilityRole="button"
-                  accessibilityLabel={t('yg_remove_step')}
+                  accessibilityLabel={`${t('yg_remove_step')} ${i + 1}`}
                 >
                   <X color={ui.muted} size={18} />
                 </PressScale>
@@ -445,7 +455,7 @@ export default function GoalsRoute() {
                     onPress={() => setDraft({ ...draft, month: on ? null : m })}
                     style={[styles.chip, on && styles.chipOn]}
                     accessibilityRole="radio"
-                    accessibilityState={{ selected: on }}
+                    accessibilityState={{ checked: on }}
                   >
                     <Text style={[styles.chipText, on && styles.chipTextOn]}>{monthName(m, locale)}</Text>
                   </PressScale>
