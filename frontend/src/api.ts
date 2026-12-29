@@ -2187,6 +2187,38 @@ export interface GiftContribution {
   at: string | null;
 }
 
+/** A goal for the year: the family's, or one person's. */
+export interface YearGoalStep {
+  step_id: string;
+  text: string;
+  done: boolean;
+  done_at: string | null;
+}
+
+export interface YearGoal {
+  goal_id: string;
+  year: number;
+  /** Whose goal it is. Null is "together": the whole family's. */
+  owner_member_id: string | null;
+  title: string;
+  steps: YearGoalStep[];
+  steps_done: number;
+  /** 1 to 12, or null when no month was named. */
+  target_month: number | null;
+  status: 'open' | 'achieved';
+  achieved_at: string | null;
+  created_at: string | null;
+}
+
+export interface YearGoalsBoard {
+  /** False until the feature opens; the app then shows nothing of it. */
+  available: boolean;
+  year: number;
+  goals: YearGoal[];
+  max_per_owner: number;
+  max_steps: number;
+}
+
 export interface GiftPot {
   pot_id: string;
   family_id: string;
@@ -2783,6 +2815,27 @@ export const api = {
     request<Card>(`/cards/${id}/unshare`, { method: 'POST' }),
 
   // ---- The Gift Pot (pool for a birthday/occasion; a Family feature) -------
+  // Goals for the year. Never cached: two parents edit the same board.
+  yearGoals: (year: number) => request<YearGoalsBoard>(`/year-goals?year=${year}`),
+  createYearGoal: (data: {
+    year: number; owner_member_id: string | null; title: string;
+    steps: { text: string }[]; target_month: number | null;
+  }) => request<YearGoal>('/year-goals', { method: 'POST', body: data }),
+  editYearGoal: (id: string, data: {
+    title: string; steps: { step_id?: string; text: string }[];
+    target_month: number | null;
+  }) => request<YearGoal>(`/year-goals/${id}`, {
+    method: 'PATCH',
+    body: {
+      title: data.title, steps: data.steps,
+      ...(data.target_month ? { target_month: data.target_month } : { clear_target_month: true }),
+    },
+  }),
+  tickYearGoalStep: (id: string, stepId: string, done: boolean) =>
+    request<YearGoal>(`/year-goals/${id}/steps/${stepId}`, { method: 'POST', body: { done } }),
+  setYearGoalAchieved: (id: string, achieved: boolean) =>
+    request<YearGoal>(`/year-goals/${id}/achieved`, { method: 'POST', body: { achieved } }),
+  deleteYearGoal: (id: string) => request<{ ok: boolean }>(`/year-goals/${id}`, { method: 'DELETE' }),
   listGiftPots: () => request<GiftPot[]>('/gift-pots'),
   getGiftPot: (id: string) => request<GiftPot>(`/gift-pots/${id}`),
   createGiftPot: (data: {

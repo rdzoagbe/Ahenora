@@ -116,6 +116,10 @@ HARNESSES = [
     # a decimal COMMA — "12,50" is how half this app's market writes twelve
     # fifty, and reading it as twelve loses fifty cents in silence.
     "e2e_expenses.py",
+    # Goals for the year: the door on Family follows the server's switch, a
+    # goal typed is a goal stored, a tick survives a reload, "achieved" is
+    # counted, and a deleted goal is gone.
+    "e2e_goals.py",
     # What the receipts give the shopping list: a price under each item, the
     # cheaper shop and by how much, "À racheter bientôt", suggestions while
     # typing, the total as arithmetic, Par magasin, and a scanned receipt

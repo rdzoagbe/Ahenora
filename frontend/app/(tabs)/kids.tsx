@@ -56,6 +56,7 @@ import LoadingOverlay from '../../src/components/LoadingOverlay';
 import { TabScreen } from '../../src/components/TabScreen';
 import { PersonAvatar, avatarKind } from '../../src/components/PersonAvatar';
 import { Card, IconTile, ProgressBar, ScreenHeader, UI, useUI, UIColors } from '../../src/components/Kit';
+import { YearGoalsCard } from '../../src/components/YearGoalsCard';
 
 import { useStore } from '../../src/store';
 import { formatMoney } from '../../src/money';
@@ -1918,6 +1919,10 @@ export default function Kids() {
               their profile; a child opens Jobs & treats for them. The colours
               are the ones Home gives everyone, so a parent moving between the
               two screens sees the same person. */}
+          {/* The year's goals, above everyone: it is about all of them. It
+              draws nothing until the feature is open. */}
+          {!isFocused ? <YearGoalsCard /> : null}
+
           {!isFocused && people.length > 0 ? (
             <View style={styles.grid} testID="family-grid">
               {people.map(renderTile)}
