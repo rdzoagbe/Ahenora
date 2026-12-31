@@ -107,7 +107,7 @@
     "ua-parser-js": "^1.0.42",
     "cross-spawn": "^7.1.2",
     "@istanbuljs/load-nyc-config": {
-      "js-yaml": "^3.15.1"
+      "js-yaml": "^3.15.3"
     },
     "http-cache-semantics": "^4.3.0",
     "@react-native/community-cli-plugin": {
@@ -118,9 +118,9 @@
       "zod": "^4.6.6"
     },
     "terser": "^5.51.4",
-    "ws@7": "^7.5.14",
+    "ws@7": "^7.5.16",
     "glob": {
-      ".": "^14.0.7",
+      ".": "^14.0.9",
       "minimatch": "^11.0.10"
     },
     "test-exclude@7": {
@@ -137,6 +137,8 @@
         ".": "^7.0.1",
         "minimatch": "^11.0.10"
       }
-    }
+    },
+    "ws@8": "^8.23.4",
+    "js-yaml@4": "^4.3.3"
   }
 }
