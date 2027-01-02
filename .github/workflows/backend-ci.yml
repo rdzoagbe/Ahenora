@@ -83,8 +83,8 @@ jobs:
       # "the imports failed", and nothing downstream could tell the difference.
       - name: Install backend dependencies
         run: |
-          pip install -r backend/requirements.txt
-          pip install pyyaml
+pip install -r backend/requirements-dev.txt
+pip install pyyaml
 
       - name: Run the test suite
         run: python -m unittest discover -s tests -v
