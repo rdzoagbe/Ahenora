@@ -82,9 +82,9 @@ jobs:
       # the destructive admin routes was in the skipped set. A green tick meant
       # "the imports failed", and nothing downstream could tell the difference.
       - name: Install backend dependencies
-  run: |
-    pip install -r backend/requirements-dev.txt
-    pip install pyyaml
+        run: |
+          pip install -r backend/requirements-dev.txt
+          pip install pyyaml
 
       - name: Run the test suite
         run: python -m unittest discover -s tests -v
