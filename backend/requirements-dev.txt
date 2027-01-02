@@ -1,0 +1,12 @@
+# Development and test tooling only. The production image installs
+# requirements.txt alone (backend/Dockerfile), so nothing here ships to
+# Railway. Backend CI installs this file, which pulls in the runtime
+# requirements first.
+-r requirements.txt
+
+pytest>=9.2.0
+black>=26.12.0
+isort>=9.0.2
+flake8>=7.5.0
+mypy>=2.5.0
+qrcode==8.3.1  # scripts/build_flyers.py; the flyer test rebuilds and compares. Pinned exactly: 8.3 (2026-12-16) drew the same link as a different pattern, so a floating floor turned the flyer test red on every fresh install. When this is raised, rerun scripts/build_flyers.py and commit docs/print with it
